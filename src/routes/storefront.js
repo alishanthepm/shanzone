@@ -2,7 +2,7 @@
 
 const express = require('express');
 const { db } = require('../db');
-const { esc, moneyCents, layout, CATEGORIES, DIGITAL_CATEGORY } = require('../util');
+const { esc, moneyCents, layout, CATEGORIES, COUNTRIES, DIGITAL_CATEGORY } = require('../util');
 const { listingVariations } = require('../variations');
 
 const router = express.Router();
@@ -30,46 +30,244 @@ function productCard(l) {
 
 function liveListings(where = '', params = []) {
   return db.all(
-    `SELECT l.* FROM listings l JOIN sellers s ON s.id = l.seller_id
+    `SELECT l.*, s.country AS seller_country FROM listings l JOIN sellers s ON s.id = l.seller_id
      WHERE l.status = 'live' AND s.status != 'terminated' ${where} ORDER BY l.created_at DESC`,
     ...params
   );
 }
 
+// ---------------------------------------------------------------------------
+// Storefront filters (eBay-style sidebar). All filtering is server-side in
+// this route, driven by GET query parameters so filtered views are linkable:
+//   free_shipping=1 · min=<price> · max=<price> · method=dropshipping|stock
+//   country=<seller country> · sort=new|price_asc|price_desc
+// ---------------------------------------------------------------------------
+
+// A listing's effective price: the cheapest variation when it has any,
+// otherwise its base price. Price-range filtering and price sorts use this.
+function effectivePriceCents(l) {
+  const vars = listingVariations(l.id);
+  return vars.length ? Math.min(...vars.map((v) => v.price_cents)) : l.price_cents;
+}
+
+// Selling method: a dropshipped listing records its supplier source in the
+// admin-only note ("Dropshipping source (AliExpress): …"). A listing with
+// no such record is treated as In stock.
+function sellingMethod(l) {
+  return /dropship/i.test(l.admin_note || '') ? 'dropshipping' : 'stock';
+}
+
+function parseFilters(req) {
+  const q = req.query || {};
+  const arr = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]);
+  const toCents = (v) => {
+    if (v == null || String(v).trim() === '') return null;
+    const n = parseFloat(v);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
+  };
+  return {
+    freeShipping: q.free_shipping === '1',
+    minCents: toCents(q.min),
+    maxCents: toCents(q.max),
+    minRaw: q.min == null ? '' : String(q.min),
+    maxRaw: q.max == null ? '' : String(q.max),
+    methods: arr(q.method).filter((m) => m === 'dropshipping' || m === 'stock'),
+    countries: arr(q.country).filter((c) => COUNTRIES.includes(c)),
+    sort: q.sort === 'price_asc' || q.sort === 'price_desc' ? q.sort : 'new',
+  };
+}
+
+function filtersActive(f) {
+  return f.freeShipping || f.minCents != null || f.maxCents != null
+    || f.methods.length > 0 || f.countries.length > 0;
+}
+
+// The active filters as [name, value] pairs (for hidden inputs and for
+// building links that carry the filters across views).
+function filterPairs(f, includeSort = true) {
+  const pairs = [];
+  if (f.freeShipping) pairs.push(['free_shipping', '1']);
+  if (f.minCents != null) pairs.push(['min', (f.minCents / 100).toFixed(2)]);
+  if (f.maxCents != null) pairs.push(['max', (f.maxCents / 100).toFixed(2)]);
+  for (const m of f.methods) pairs.push(['method', m]);
+  for (const c of f.countries) pairs.push(['country', c]);
+  if (includeSort && f.sort !== 'new') pairs.push(['sort', f.sort]);
+  return pairs;
+}
+
+function pairsQs(pairs) {
+  return pairs.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+}
+
+function applyFilters(listings, f) {
+  const priced = listings.map((l) => ({ l, price: effectivePriceCents(l) }));
+  const kept = priced.filter(({ l, price }) => {
+    if (f.freeShipping && l.shipping_cents !== 0) return false;
+    // Price range is compared against each listing's price in its OWN
+    // currency — the numbers are never converted between currencies.
+    if (f.minCents != null && price < f.minCents) return false;
+    if (f.maxCents != null && price > f.maxCents) return false;
+    if (f.methods.length && !f.methods.includes(sellingMethod(l))) return false;
+    if (f.countries.length && !f.countries.includes(l.seller_country)) return false;
+    return true;
+  });
+  // Price sorts order by the stored price number (mixed currencies are not
+  // converted — see the README). 'new' keeps the SQL order (newest first).
+  if (f.sort === 'price_asc') kept.sort((a, b) => a.price - b.price);
+  else if (f.sort === 'price_desc') kept.sort((a, b) => b.price - a.price);
+  return kept.map((x) => x.l);
+}
+
+function sidebarHtml(ctx) {
+  const { basePath, f, base, currentCategory, searchQ, matchCount } = ctx;
+  const catCounts = {};
+  for (const l of base) catCounts[l.category] = (catCounts[l.category] || 0) + 1;
+  const catLinks = CATEGORIES
+    .filter((c) => catCounts[c] > 0 || c === currentCategory)
+    .map((c) => {
+      const q = pairsQs(filterPairs(f));
+      const href = `/category/${encodeURIComponent(c)}${q ? '?' + q : ''}`;
+      return `<li><a href="${esc(href)}"${c === currentCategory ? ' class="active" aria-current="page"' : ''}>${esc(c)}</a> <span class="fcount-n">(${catCounts[c] || 0})</span></li>`;
+    }).join('');
+  const countryCounts = {};
+  for (const l of base) countryCounts[l.seller_country] = (countryCounts[l.seller_country] || 0) + 1;
+  const countryBoxes = COUNTRIES
+    .filter((c) => countryCounts[c] > 0)
+    .map((c) => `<label class="check"><input type="checkbox" name="country" value="${esc(c)}" ${f.countries.includes(c) ? 'checked' : ''}> ${esc(c)} (${countryCounts[c]})</label>`)
+    .join('');
+  const clearHref = basePath + (searchQ ? `?q=${encodeURIComponent(searchQ)}` : '');
+  return `<div class="fside">
+    <input type="checkbox" id="ftog" class="ftog">
+    <label for="ftog" class="fbtn">Filters</label>
+    <form class="filters" method="get" action="${esc(basePath)}">
+      ${searchQ ? `<input type="hidden" name="q" value="${esc(searchQ)}">` : ''}
+      ${f.sort !== 'new' ? `<input type="hidden" name="sort" value="${esc(f.sort)}">` : ''}
+      <p class="fcount"><strong>${matchCount}</strong> matching product${matchCount === 1 ? '' : 's'}</p>
+      <fieldset>
+        <legend>Categories</legend>
+        <ul class="fcats">${catLinks || '<li class="note">No categories yet.</li>'}</ul>
+      </fieldset>
+      <fieldset>
+        <legend>Shipping</legend>
+        <label class="check"><input type="checkbox" name="free_shipping" value="1" ${f.freeShipping ? 'checked' : ''}> Free shipping</label>
+      </fieldset>
+      <fieldset>
+        <legend>Price range</legend>
+        <div class="frange">
+          <input type="number" name="min" step="0.01" min="0" placeholder="Min" value="${esc(f.minRaw)}" aria-label="Minimum price">
+          <span>–</span>
+          <input type="number" name="max" step="0.01" min="0" placeholder="Max" value="${esc(f.maxRaw)}" aria-label="Maximum price">
+        </div>
+        <p class="note">Matched against each price in its own currency — no conversion.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Selling method</legend>
+        <label class="check"><input type="checkbox" name="method" value="dropshipping" ${f.methods.includes('dropshipping') ? 'checked' : ''}> Dropshipping</label>
+        <label class="check"><input type="checkbox" name="method" value="stock" ${f.methods.includes('stock') ? 'checked' : ''}> In stock</label>
+      </fieldset>
+      ${countryBoxes ? `<fieldset>
+        <legend>Seller country</legend>
+        ${countryBoxes}
+      </fieldset>` : ''}
+      <button class="btn small" type="submit">Apply filters</button>
+      <p class="clearfilters"><a href="${esc(clearHref)}">Clear all filters</a></p>
+    </form>
+  </div>`;
+}
+
+function sortBarHtml(ctx) {
+  const { basePath, f, searchQ, matchCount } = ctx;
+  const hidden = filterPairs(f, false)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join('');
+  const opt = (v, label) => `<option value="${v}" ${f.sort === v ? 'selected' : ''}>${label}</option>`;
+  return `<form class="sortbar" method="get" action="${esc(basePath)}">
+    ${searchQ ? `<input type="hidden" name="q" value="${esc(searchQ)}">` : ''}
+    ${hidden}
+    <span class="rcount">${matchCount} result${matchCount === 1 ? '' : 's'}</span>
+    <label>Sort by
+      <select name="sort" onchange="this.form.submit()">
+        ${opt('new', 'Newest first')}${opt('price_asc', 'Price: low to high')}${opt('price_desc', 'Price: high to low')}
+      </select>
+    </label>
+    <button class="btn small" type="submit">Sort</button>
+  </form>`;
+}
+
+// Shared renderer for every product-listing view (home, search, category,
+// shop): heading + filter sidebar + sort bar + product grid. `base` is the
+// view's own listing set (already narrowed by category / shop / search
+// term); the buyer's filters narrow it further.
+function browsePage(req, res, opts) {
+  const { title, heading, basePath, base, currentCategory = null, searchQ = '', before = '', note = '', emptyText = 'No products yet.' } = opts;
+  const f = parseFilters(req);
+  const results = applyFilters(base, f);
+  const clearHref = basePath + (searchQ ? `?q=${encodeURIComponent(searchQ)}` : '');
+  const grid = results.length
+    ? `<section class="grid">${results.map(productCard).join('')}</section>`
+    : `<p>${filtersActive(f)
+      ? `No products match these filters. <a href="${esc(clearHref)}">Clear all filters</a>`
+      : esc(emptyText)}</p>`;
+  const body = `${before}
+  <h1>${esc(heading)}</h1>${note}
+  <div class="browse">
+    ${sidebarHtml({ basePath, f, base, currentCategory, searchQ, matchCount: results.length })}
+    <div class="fresults">
+      ${sortBarHtml({ basePath, f, searchQ, matchCount: results.length })}
+      ${grid}
+    </div>
+  </div>`;
+  res.send(layout(req, title, body));
+}
+
 router.get('/', (req, res) => {
-  const listings = liveListings();
-  const body = `
+  const banner = `
   <section class="banner">
     <h1>Everything sells on Shanzone</h1>
     <p>From gadgets to groceries — soft drinks and bottled water, wood &amp; bamboo goods,
     rural &amp; fuel essentials, documents of every kind, even dung cakes (uple).
     If it's genuine and you have it, you can sell it here. Buyer money stays in escrow until delivery.</p>
     <p><a class="btn" href="/seller/open">Open your shop — first month free for the first 100 sellers</a></p>
-  </section>
-  <section class="grid">${listings.map(productCard).join('') || '<p>No products yet.</p>'}</section>`;
-  res.send(layout(req, 'Home', body));
+  </section>`;
+  browsePage(req, res, {
+    title: 'Home',
+    heading: 'Products',
+    basePath: '/',
+    base: liveListings(),
+    before: banner,
+    emptyText: 'No products yet.',
+  });
 });
 
 router.get('/search', (req, res) => {
   const q = (req.query.q || '').trim();
-  const listings = q
+  const base = q
     ? liveListings('AND (l.title LIKE ? OR l.description LIKE ? OR l.category LIKE ?)', [`%${q}%`, `%${q}%`, `%${q}%`])
     : [];
-  const body = `<h1>Search results for “${esc(q)}”</h1>
-    <section class="grid">${listings.map(productCard).join('') || '<p>No matching products.</p>'}</section>`;
-  res.send(layout(req, 'Search', body));
+  browsePage(req, res, {
+    title: 'Search',
+    heading: `Search results for “${q}”`,
+    basePath: '/search',
+    base,
+    searchQ: q,
+    emptyText: 'No matching products.',
+  });
 });
 
 router.get('/category/:name', (req, res) => {
   const name = req.params.name;
   if (!CATEGORIES.includes(name)) return res.status(404).send('Unknown category.');
-  const listings = liveListings('AND l.category = ?', [name]);
   const note = name === DIGITAL_CATEGORY
     ? '<p class="note">Documents are digital goods: delivered by file or email after payment — no courier needed. Sellers may only list documents they wrote themselves or have the legal right to sell.</p>'
     : '';
-  const body = `<h1>${esc(name)}</h1>${note}
-    <section class="grid">${listings.map(productCard).join('') || '<p>No products in this category yet.</p>'}</section>`;
-  res.send(layout(req, name, body));
+  browsePage(req, res, {
+    title: name,
+    heading: name,
+    basePath: '/category/' + encodeURIComponent(name),
+    base: liveListings('AND l.category = ?', [name]),
+    currentCategory: name,
+    note,
+    emptyText: 'No products in this category yet.',
+  });
 });
 
 router.get('/product/:id', (req, res) => {
@@ -114,11 +312,15 @@ router.get('/product/:id', (req, res) => {
 router.get('/shop/:id', (req, res) => {
   const shop = db.get('SELECT * FROM sellers WHERE id = ?', req.params.id);
   if (!shop || shop.status === 'terminated') return res.status(404).send('Shop not found.');
-  const listings = liveListings('AND l.seller_id = ?', [shop.id]);
-  const body = `<h1>${esc(shop.shop_name)}</h1>
-    <p>Owner: ${esc(shop.owner_name)} · Country: ${esc(shop.country)}${shop.is_admin_shop ? ' · <strong>Official Shanzone shop</strong>' : ''}</p>
-    <section class="grid">${listings.map(productCard).join('') || '<p>This shop has no live products yet.</p>'}</section>`;
-  res.send(layout(req, shop.shop_name, body));
+  const note = `<p>Owner: ${esc(shop.owner_name)} · Country: ${esc(shop.country)}${shop.is_admin_shop ? ' · <strong>Official Shanzone shop</strong>' : ''}</p>`;
+  browsePage(req, res, {
+    title: shop.shop_name,
+    heading: shop.shop_name,
+    basePath: '/shop/' + shop.id,
+    base: liveListings('AND l.seller_id = ?', [shop.id]),
+    note,
+    emptyText: 'This shop has no live products yet.',
+  });
 });
 
 router.get('/policies', (req, res) => {
