@@ -191,12 +191,17 @@ router.get('/seller', requireLogin, (req, res) => {
   <p>${seller.profile_photo_path ? `<img src="/files/${esc(seller.profile_photo_path)}" alt="Your profile picture" style="max-width:120px;border-radius:8px"><br>` : 'No profile picture uploaded.<br>'}
   Identity document: ${seller.id_doc_path ? `<a href="/files/${esc(seller.id_doc_path)}" target="_blank">uploaded — view</a>` : 'not uploaded'}
   <br>Verification status: <strong>${seller.verified ? 'Verified ✓' : 'Unverified — your documents are waiting for the admin to check them'}</strong></p>`;
+  const regDocsBlock = `<h2>Your uploaded documents</h2>
+  <p>Proof of address (bank statement or utility bill): ${req.user.address_doc_path ? `<a href="/files/${esc(req.user.address_doc_path)}" target="_blank">uploaded — view</a>` : 'not uploaded'}
+  <br>Identity document (passport or identity card): ${req.user.id_doc_path ? `<a href="/files/${esc(req.user.id_doc_path)}" target="_blank">uploaded — view</a>` : 'not uploaded'}
+  <br><span class="note">These are the documents you uploaded when you created your account; the admin can view them in the console.</span></p>`;
   const body = `<h1>Seller dashboard — ${esc(seller.shop_name)}</h1>
   <p>Plan: <strong>${esc(planLabel(seller.plan))}</strong>${seller.founding ? ' · Founding Seller (first month free)' : ''}${seller.is_admin_shop ? ' · Owner shop — 0% commission, subscription waived' : ''}
   <br>Location: ${esc(seller.country)}${seller.region ? ` · ${esc(seller.region)}` : ''}${seller.city ? ` · ${esc(seller.city)}` : ''}${seller.postal_code ? ` · Postal code ${esc(seller.postal_code)}` : ''} · Your currency: <strong>${esc(seller.currency || 'USD')}</strong>
   <br>Balance (released escrow, ready for weekly payout): <strong>${moneyCents(seller.balance_cents, seller.currency)}</strong>
   <br>Strikes: <strong>${seller.strikes}</strong> / 3 ${seller.status !== 'active' ? `· Account status: <strong>${esc(seller.status)}</strong>` : ''}</p>
   ${identityBlock}
+  ${regDocsBlock}
   <h2>Payout method</h2>
   <p>You receive payouts to: <strong>${payoutSummary(seller)}</strong><br>
   Payouts are weekly. You can switch between your bank account and Payoneer below.</p>

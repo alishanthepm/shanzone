@@ -1,13 +1,36 @@
 'use strict';
 
 const express = require('express');
-const { db, makeUser } = require('../db');
+const fs = require('fs');
+const path = require('path');
+const multer = require('multer');
+const { db, makeUser, DATA_DIR } = require('../db');
 const { esc, moneyCents, layout, flash, locationFields, parseLocation, ORDER_STAGES, stageLabel } = require('../util');
 const { loginUser, logoutUser, verifyPassword, requireLogin } = require('../auth');
 const orders = require('../orders');
 const { issueChallenge, verifyChallenge, captchaBlock, recordFailure, clearFailures, MAX_ATTEMPTS } = require('../captcha');
 
 const router = express.Router();
+
+// Registration document uploads: proof of address (bank statement or
+// utility bill) and an identity document (passport or identity card).
+// Same storage pattern as the seller shop-opening uploads.
+const uploadDir = path.join(DATA_DIR, 'uploads');
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: uploadDir,
+    filename: (req, file, cb) => cb(null, Date.now() + '-' + Math.random().toString(36).slice(2, 8) + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 60 * 1024 * 1024 },
+});
+const registrationUpload = upload.fields([
+  { name: 'address_doc', maxCount: 1 },
+  { name: 'id_doc', maxCount: 1 },
+]);
+
+function removeUpload(file) {
+  if (file) { try { fs.unlinkSync(file.path); } catch {} }
+}
 
 // Registration CAPTCHA image. Every request issues a FRESH challenge:
 // the expected answer is stored in the visitor's server-side session and
@@ -38,13 +61,17 @@ router.get('/register', (req, res) => {
     return res.send(layout(req, 'Registration restricted', body));
   }
   const body = `<h1>Create your account</h1>
-  <form method="post" action="/register" class="form">
+  <form method="post" action="/register" enctype="multipart/form-data" class="form">
     <label>Full name <input name="name" required></label>
     <label>Email <input name="email" type="email" required></label>
     <label>Password <input name="password" type="password" required minlength="6"></label>
     <h2>Your location</h2>
     <p class="note">Shanzone serves the countries in the list. Your account currency is set from your country (for example PKR for Pakistan, SAR for Saudi Arabia).</p>
     ${locationFields(null)}
+    <h2>Your documents (required)</h2>
+    <p class="note">Every new account — buyer or seller — must upload both documents (an image or a PDF each). The admin checks them against your account.</p>
+    <label>Bank statement or utility bill (proof of your address) <input type="file" name="address_doc" accept="image/*,.pdf" required></label>
+    <label>Passport or identity card <input type="file" name="id_doc" accept="image/*,.pdf" required></label>
     <h2>Verification</h2>
     <p class="note">To stop automated sign-ups, solve the picture check before your account is created.</p>
     <p><img class="captcha-img" id="captchaImg" src="/captcha.svg" alt="Picture showing the verification characters" width="230" height="74">
@@ -56,13 +83,21 @@ router.get('/register', (req, res) => {
   res.send(layout(req, 'Register', body));
 });
 
-router.post('/register', (req, res) => {
+router.post('/register', registrationUpload, (req, res) => {
+  // The multipart middleware has already saved any uploaded files to
+  // disk (the form body — including the CAPTCHA answer — only exists
+  // after it runs). Every rejection below therefore deletes them again:
+  // no files are kept for a registration that does not complete.
+  const files = req.files || {};
+  const addressDoc = (files.address_doc || [])[0];
+  const idDoc = (files.id_doc || [])[0];
+  const cleanup = () => { removeUpload(addressDoc); removeUpload(idDoc); };
+  const fail = (msg, to) => { cleanup(); flash(req, 'error', msg); return res.redirect(to || '/register'); };
   // Attempt limit first: a connection restricted for too many failed
   // CAPTCHA attempts is refused before any verification or account work.
   const blockedUntil = captchaBlock(req);
   if (blockedUntil) {
-    flash(req, 'error', `Registration is restricted from this connection after too many wrong verification attempts. It opens again on ${new Date(blockedUntil).toUTCString()}.`);
-    return res.redirect('/register');
+    return fail(`Registration is restricted from this connection after too many wrong verification attempts. It opens again on ${new Date(blockedUntil).toUTCString()}.`);
   }
   // The CAPTCHA is verified BEFORE anything else — a wrong, missing or
   // expired code means no account is created. The attempt consumes the
@@ -76,15 +111,30 @@ router.post('/register', (req, res) => {
     } else {
       flash(req, 'error', `Wrong code — ${st.attemptsLeft} attempt${st.attemptsLeft === 1 ? '' : 's'} left before a 26-hour restriction. The characters were wrong or had expired — please look at the new picture and try again.`);
     }
+    cleanup();
     return res.redirect('/register');
   }
   const { name, email, password } = req.body;
-  if (!name || !email || !password) { flash(req, 'error', 'Name, email and password are all required.'); return res.redirect('/register'); }
+  if (!name || !email || !password) return fail('Name, email and password are all required.');
   const loc = parseLocation(req);
-  if (!loc) return res.redirect('/register');
+  if (!loc) { cleanup(); return res.redirect('/register'); }
   const existing = db.get('SELECT id FROM users WHERE email = ?', String(email).toLowerCase());
-  if (existing) { flash(req, 'error', 'That email is already registered — please login.'); return res.redirect('/login'); }
-  const id = makeUser(name, email, password, 'buyer', loc);
+  if (existing) return fail('That email is already registered — please login.', '/login');
+  // Both registration documents are required — proof of address and an
+  // identity document, each an image or a PDF (same validation as the
+  // seller shop-opening uploads).
+  if (!addressDoc) return fail('Proof of address is required — upload a bank statement or utility bill (image or PDF).');
+  if (!(addressDoc.mimetype.startsWith('image/') || addressDoc.mimetype === 'application/pdf')) {
+    return fail('Your proof of address must be an image or a PDF file (bank statement or utility bill).');
+  }
+  if (!idDoc) return fail('An identity document is required — upload your passport or identity card (image or PDF).');
+  if (!(idDoc.mimetype.startsWith('image/') || idDoc.mimetype === 'application/pdf')) {
+    return fail('Your identity document must be an image or a PDF file (passport or identity card).');
+  }
+  const id = makeUser(name, email, password, 'buyer', loc, {
+    addressDocPath: 'uploads/' + addressDoc.filename,
+    idDocPath: 'uploads/' + idDoc.filename,
+  });
   clearFailures(req); // a successful registration resets the attempt counter
   loginUser(req, id);
   flash(req, 'ok', 'Welcome to Shanzone!');

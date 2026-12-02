@@ -20,7 +20,8 @@ router.get('/admin', (req, res) => {
     `SELECT l.*, s.shop_name FROM listings l JOIN sellers s ON s.id = l.seller_id
      WHERE l.status = 'pending' ORDER BY l.id`
   );
-  const sellers = db.all('SELECT s.*, u.email FROM sellers s JOIN users u ON u.id = s.user_id ORDER BY s.id');
+  const sellers = db.all('SELECT s.*, u.email, u.address_doc_path AS reg_address_doc_path, u.id_doc_path AS reg_id_doc_path FROM sellers s JOIN users u ON u.id = s.user_id ORDER BY s.id');
+  const allUsers = db.all("SELECT * FROM users WHERE role != 'admin' ORDER BY id");
   const allOrders = db.all('SELECT * FROM orders ORDER BY id DESC LIMIT 50');
   const openDisputes = db.all(
     `SELECT d.*, o.buyer_id, o.seller_id, o.total_cents, o.currency FROM disputes d JOIN orders o ON o.id = d.order_id
@@ -48,6 +49,7 @@ router.get('/admin', (req, res) => {
     Country: ${esc(s.country)} · Region: ${esc(s.region || '—')} · City: ${esc(s.city || '—')} · Postal code: ${esc(s.postal_code || '—')} · Currency: <strong>${esc(s.currency || 'USD')}</strong><br>
     Plan: ${esc(planLabel(s.plan))}${s.founding ? ' · Founding' : ''}${s.is_admin_shop ? ' · Owner shop (0%)' : ''} · Balance: ${moneyCents(s.balance_cents, s.currency)} · Strikes: ${s.strikes}/3 · Status: ${esc(s.status)}
     <br>Payout: ${payoutSummary(s)}
+    <br>Registration documents: ${s.reg_address_doc_path ? `Proof of address: <a href="/files/${esc(s.reg_address_doc_path)}" target="_blank">view</a>` : 'Proof of address: not uploaded'} · ${s.reg_id_doc_path ? `Identity (passport / identity card): <a href="/files/${esc(s.reg_id_doc_path)}" target="_blank">view</a>` : 'Identity (passport / identity card): not uploaded'}
     ${s.is_admin_shop ? '<br>Identity: owner shop — verification exempt.' : `<br>Identity: <strong>${s.verified ? 'Verified ✓' : 'Unverified'}</strong>
     ${s.profile_photo_path ? `<br>Profile picture: <a href="/files/${esc(s.profile_photo_path)}" target="_blank"><img src="/files/${esc(s.profile_photo_path)}" alt="Seller profile picture" style="max-width:80px;vertical-align:middle"></a>` : '<br>No profile picture uploaded.'}
     ${s.id_doc_path ? `<br>Identity document: <a href="/files/${esc(s.id_doc_path)}" target="_blank">view document</a>` : '<br>No identity document uploaded.'}
@@ -73,12 +75,17 @@ router.get('/admin', (req, res) => {
       <button class="btn small" name="resolution" value="release" type="submit">Release to seller</button>
     </form></div>`).join('');
 
+  const userRows = allUsers.map((u) => `<div class="order"><p><strong>${esc(u.name)}</strong> · ${esc(u.email)} · Role: ${esc(u.role)} · ${esc(u.country || '—')}${u.city ? ` · ${esc(u.city)}` : ''} · Registered ${esc(u.created_at)}<br>
+    Proof of address (bank statement or utility bill): ${u.address_doc_path ? `<a href="/files/${esc(u.address_doc_path)}" target="_blank">view document</a>` : 'not uploaded'}<br>
+    Identity document (passport or identity card): ${u.id_doc_path ? `<a href="/files/${esc(u.id_doc_path)}" target="_blank">view document</a>` : 'not uploaded'}</p></div>`).join('');
+
   const actionRows = actions.map((a) => `<li>${esc(a.created_at)} — ${esc(a.action)}: ${esc(a.details)}</li>`).join('');
 
   const body = `<h1>Admin console — Shanzone</h1>
   <h2>Listings waiting for approval (${pending.length})</h2>${pendingRows || '<p>None.</p>'}
   <h2>Open disputes (${openDisputes.length})</h2>${disputeRows || '<p>None.</p>'}
   <h2>Sellers</h2>${sellerRows || '<p>None.</p>'}
+  <h2>Registered users (${allUsers.length})</h2>${userRows || '<p>None.</p>'}
   <h2>Recent orders</h2>${orderRows || '<p>None.</p>'}
   <h2>Action log</h2><ul>${actionRows || '<li>No actions yet.</li>'}</ul>`;
   res.send(layout(req, 'Admin', body));
