@@ -257,37 +257,43 @@ function makeUser(name, email, password, role, loc, docs) {
 const SEED_PRODUCTS = [
   {
     title: 'Turbo Jet Fan Blower — 150,000 RPM Portable Electric Air Duster & Dust Cleaner',
-    price: 1316, category: 'Home Gadgets', image: 'seed/turbo-fan.jpg',
+    price: 1316, category: 'Home Gadgets',
+    images: ['seed/turbo-fan-1.jpg', 'seed/turbo-fan-2.jpg', 'seed/turbo-fan-3.jpg', 'seed/turbo-fan-4.jpg', 'seed/turbo-fan-5.jpg', 'seed/turbo-fan-6.jpg'],
     url: 'https://www.aliexpress.com/item/1005010513544564.html',
     desc: 'Powerful rechargeable turbo jet fan / air duster for cleaning keyboards, PCs, cars and home corners. Blows away dust without canned air. USB rechargeable. Ships from our dropshipping supplier — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Garlic Press Crusher — Detachable Manual Garlic Mincer & Squeezer',
-    price: 435, category: 'Kitchen', image: 'seed/garlic-press.jpg',
+    price: 435, category: 'Kitchen',
+    images: ['seed/garlic-press-1.jpg', 'seed/garlic-press-2.jpg', 'seed/garlic-press-3.jpg', 'seed/garlic-press-4.jpg', 'seed/garlic-press-5.jpg', 'seed/garlic-press-6.jpg'],
     url: 'https://www.aliexpress.com/item/1005006967503338.html',
     desc: 'Hand garlic press that minces garlic in seconds. Detachable design makes it easy to wash — no lingering smell, no electricity needed. A small tool that saves real time in the kitchen. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Triangle Powder Puff — Soft Velvet Makeup Sponge for Foundation, Black',
-    price: 393, category: 'Beauty & Personal Care', image: 'seed/puff.webp',
+    price: 393, category: 'Beauty & Personal Care',
+    images: ['seed/powder-puff-1.jpg', 'seed/powder-puff-2.jpg', 'seed/powder-puff-3.jpg', 'seed/powder-puff-4.jpg', 'seed/powder-puff-5.jpg'],
     url: 'https://www.aliexpress.com/item/1005008660459061.html',
     desc: 'Soft velvet triangle powder puff for smooth, even foundation and powder application. The pointed edge reaches under the eyes and around the nose. Washable and reusable. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Foldable Magnetic Car Phone Holder — 360° Rotating Dashboard Mount',
-    price: 435, category: 'Car Accessories', image: 'seed/car-holder.jpg',
+    price: 435, category: 'Car Accessories',
+    images: ['seed/car-holder-1.jpg', 'seed/car-holder-2.jpg', 'seed/car-holder-3.jpg', 'seed/car-holder-4.jpg', 'seed/car-holder-5.jpg', 'seed/car-holder-6.jpg'],
     url: 'https://www.aliexpress.com/item/1005009960307408.html',
     desc: 'Strong magnetic car phone holder with a foldable arm and 360° rotation. Mounts on the dashboard so navigation stays in view, hands-free. Folds flat when not in use. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Nano Double-Sided Tape — Traceless Waterproof Reusable Adhesive Gel Tape',
-    price: 435, category: 'Home Gadgets', image: 'seed/nano-tape.jpg',
+    price: 435, category: 'Home Gadgets',
+    images: ['seed/nano-tape-1.jpg', 'seed/nano-tape-2.jpg', 'seed/nano-tape-3.jpg', 'seed/nano-tape-4.jpg', 'seed/nano-tape-5.jpg', 'seed/nano-tape-6.jpg'],
     url: 'https://www.aliexpress.com/item/1005013255421513.html',
     desc: 'Reusable nano gel double-sided tape for hanging photos, fixing rugs, organising cables and more — without drilling holes. Waterproof, washable and removes without traces. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Stainless Steel Peeler, Zester & Grater — 3-in-1 Fruit & Vegetable Tool',
-    price: 505, category: 'Kitchen', image: 'seed/peeler.jpg',
+    price: 505, category: 'Kitchen',
+    images: ['seed/peeler-1.jpg', 'seed/peeler-2.jpg', 'seed/peeler-3.jpg', 'seed/peeler-4.jpg', 'seed/peeler-5.jpg', 'seed/peeler-6.jpg'],
     url: 'https://www.aliexpress.com/item/1005012814768705.html',
     desc: 'One stainless-steel tool that peels, zests and grates. Sharp, rust-resistant and easy to clean — a compact 3-in-1 helper for everyday cooking. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
@@ -326,8 +332,10 @@ function seed() {
         shop.id, p.title, p.desc, p.category, p.price,
         'Dropshipping source (AliExpress): ' + p.url
       );
-      db.run('INSERT INTO listing_media (listing_id, kind, path, sort) VALUES (?, ?, ?, 0)',
-        info.lastInsertRowid, 'image', p.image);
+      p.images.forEach((img, i) => {
+        db.run('INSERT INTO listing_media (listing_id, kind, path, sort) VALUES (?, ?, ?, ?)',
+          info.lastInsertRowid, 'image', img, i);
+      });
     }
   }
   return { admin, shop };
