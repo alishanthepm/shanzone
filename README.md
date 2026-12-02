@@ -44,10 +44,13 @@ On first start the app seeds itself automatically:
 - **Auth** — register / login / logout, scrypt-hashed passwords, roles
   (buyer / seller / admin), DB-backed sessions. Registration captures the
   account's location: country (dropdown, allowed countries only),
-  region, city and postal code, and is protected by a built-in CAPTCHA
-  that must be solved before the account is created — 4 attempts per
-  connection, then a 26-hour restriction (see the "Registration CAPTCHA"
-  section below).
+  region, city and postal code, and requires two uploaded documents —
+  proof of address (bank statement or utility bill) and an identity
+  document (passport or identity card), an image or PDF each (see the
+  "Registration documents" section below) — and is protected by a
+  built-in CAPTCHA that must be solved before the account is created —
+  4 attempts per connection, then a 26-hour restriction (see the
+  "Registration CAPTCHA" section below).
 - **Regions & currencies** — accounts are located in one of the nine
   allowed countries (Pakistan, UAE, Saudi Arabia, United Kingdom, United
   States, France, Russia, Turkey, Brazil) and each account's currency is
@@ -210,6 +213,38 @@ databases by the usual `migrate()` step).
   seller dashboard's order rows, and in the admin console's orders
   view; the admin listing-approval view lists a pending listing's
   variations and their prices.
+
+## Registration documents
+
+Creating an account — buyer or seller, both use the same registration
+form — requires uploading **two documents**, alongside the location
+fields and the CAPTCHA:
+
+1. **Proof of address** — a **bank statement or utility bill**.
+2. **Identity document** — a **passport or identity card**.
+
+- **Both are required.** Registration without either file is rejected
+  with a clear error and no account is created. Each file must be an
+  image or a PDF — the same mimetype validation as the seller
+  shop-opening uploads.
+- **Ordering & cleanup.** The CAPTCHA is verified before the account is
+  created; because the multipart form must be parsed before its fields
+  (including the CAPTCHA answer) exist, uploaded files reach the disk
+  first — and every rejected registration (wrong CAPTCHA, missing or
+  invalid document, duplicate email, bad location) deletes them again,
+  so no orphaned files are kept for an account that was never created.
+- **Storage.** The files live with the other uploads under
+  `data/uploads/`; the references are stored on the user record
+  (`users.address_doc_path` / `users.id_doc_path`, added to older
+  databases by the usual `migrate()` step).
+- **Who sees them.** The admin console shows both documents on each
+  seller row (via the seller's user record) and in its **Registered
+  users** list, which covers every registered user — buyers included.
+  The seller dashboard shows the seller their own two documents under
+  "Your uploaded documents".
+- These are separate from the **shop-opening** identity uploads
+  (profile picture + identity document on the seller record, checked
+  when the admin verifies the seller) — those are unchanged.
 
 ## Registration CAPTCHA
 
