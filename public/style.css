@@ -34,6 +34,7 @@ a { color: #191970; }
 .form label { display: block; margin-bottom: 12px; font-weight: 600; font-size: 14px; }
 .form input, .form select, .form textarea { display: block; width: 100%; margin-top: 4px; padding: 9px; border: 1px solid #c9c9d4; border-radius: 6px; font-weight: 400; }
 .form label.check { font-weight: 400; }
+.captcha-img { border: 1px solid #c9c9d4; border-radius: 6px; background: #f4f1e8; vertical-align: middle; margin-right: 8px; }
 .form label.check input { display: inline; width: auto; }
 .order { background: #fff; border: 1px solid #e3e3ea; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
 .order p { margin: 4px 0; line-height: 1.5; }
@@ -43,7 +44,21 @@ a { color: #191970; }
 .flash.ok { background: #e5f5e5; border: 1px solid #9ccc9c; }
 .flash.error { background: #fdeaea; border: 1px solid #e5a3a3; }
 .badge { background: #8a1f1f; color: #fff; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+.tracking { list-style: none; margin: 16px 0 8px; padding: 0; }
+.tracking li { position: relative; margin-left: 8px; padding: 0 0 18px 28px; border-left: 2px solid #e3e3ea; }
+.tracking li:last-child { border-left-color: transparent; padding-bottom: 4px; }
+.tracking li::before { content: ''; position: absolute; left: -8px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; border: 2px solid #c9c9d4; }
+.tracking li.done::before { background: #2e7d32; border-color: #2e7d32; }
+.tracking li.current::before { background: #C9A227; border-color: #C9A227; box-shadow: 0 0 0 3px #fbf6e0; }
+.tracking .tlabel { font-weight: 700; }
+.tracking li.todo .tlabel { color: #888; font-weight: 400; }
+.tracking .ttime { display: block; font-size: 13px; color: #555; }
 .total { font-size: 18px; }
 .footer { border-top: 1px solid #e3e3ea; background: #fff; padding: 16px; font-size: 13px; color: #555; }
 .policies { background: #fff; border: 1px solid #e3e3ea; border-radius: 12px; padding: 24px; }
 .policies h2 { color: #191970; margin-top: 24px; }
+fieldset.variations { border: 1px solid #e3e3ea; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+fieldset.variations legend { font-weight: 600; font-size: 14px; padding: 0 6px; }
+.varrow { display: flex; gap: 8px; margin-bottom: 8px; }
+.varrow input { flex: 1; margin-top: 0; }
+.product fieldset.variations label.check { display: block; font-weight: 400; margin-bottom: 8px; }
