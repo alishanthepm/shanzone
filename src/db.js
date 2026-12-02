@@ -9,6 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('crypto');
+const { currencyForCountry } = require('./util');
 
 const DATA_DIR = process.env.SHANZONE_DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
@@ -42,6 +43,11 @@ CREATE TABLE IF NOT EXISTS users (
   pass_hash TEXT NOT NULL,
   salt TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'buyer',           -- buyer | seller | admin
+  country TEXT DEFAULT '',
+  region TEXT DEFAULT '',
+  city TEXT DEFAULT '',
+  postal_code TEXT DEFAULT '',
+  currency TEXT NOT NULL DEFAULT 'USD',          -- derived from country
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -50,19 +56,32 @@ CREATE TABLE IF NOT EXISTS sessions (
   data TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS captcha_attempts (
+  ip TEXT PRIMARY KEY,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  blocked_until INTEGER,                 -- epoch ms when the restriction ends; NULL = not restricted
+  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS sellers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
   shop_name TEXT NOT NULL,
   owner_name TEXT NOT NULL,
   country TEXT NOT NULL,
+  region TEXT DEFAULT '',
+  city TEXT DEFAULT '',
+  postal_code TEXT DEFAULT '',
+  currency TEXT NOT NULL DEFAULT 'USD',          -- derived from country
+  profile_photo_path TEXT DEFAULT '',            -- seller's own photo (identity check)
+  id_doc_path TEXT DEFAULT '',                   -- CNIC / passport / driving licence
+  verified INTEGER NOT NULL DEFAULT 0,           -- 1 once the admin verifies identity
   bank_name TEXT DEFAULT '',
   bank_account_name TEXT DEFAULT '',
   bank_account_number TEXT DEFAULT '',
   iban TEXT DEFAULT '',
   payout_method TEXT NOT NULL DEFAULT 'bank',   -- bank | payoneer
   payoneer_email TEXT DEFAULT '',
-  plan TEXT NOT NULL DEFAULT 'basic',            -- basic | pro
+  plan TEXT NOT NULL DEFAULT 'basic',            -- basic | pro | pro6 (see PLANS in util.js)
   founding INTEGER NOT NULL DEFAULT 0,
   is_admin_shop INTEGER NOT NULL DEFAULT 0,
   subscription_waived INTEGER NOT NULL DEFAULT 0,
@@ -78,6 +97,7 @@ CREATE TABLE IF NOT EXISTS listings (
   description TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL,
   price_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',          -- the seller's currency at listing time
   shipping_cents INTEGER NOT NULL DEFAULT 0,
   delivery_estimate TEXT NOT NULL DEFAULT '7–15 days',
   is_digital INTEGER NOT NULL DEFAULT 0,
@@ -94,15 +114,24 @@ CREATE TABLE IF NOT EXISTS listing_media (
   path TEXT NOT NULL,
   sort INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS listing_variations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  listing_id INTEGER NOT NULL REFERENCES listings(id),
+  label TEXT NOT NULL,                           -- e.g. "Red — Large"
+  price_cents INTEGER NOT NULL,                  -- in the listing's currency
+  stock INTEGER,                                 -- NULL = unlimited (no stock limits)
+  sort INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   buyer_id INTEGER NOT NULL REFERENCES users(id),
   seller_id INTEGER NOT NULL REFERENCES sellers(id),
-  status TEXT NOT NULL DEFAULT 'placed',         -- placed | shipped | delivered | cancelled
+  status TEXT NOT NULL DEFAULT 'placed',         -- placed | dispatched | shipped | delivered | cancelled
   escrow_status TEXT NOT NULL DEFAULT 'held',    -- held | frozen | released | refunded
   subtotal_cents INTEGER NOT NULL,
   shipping_cents INTEGER NOT NULL DEFAULT 0,
   total_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',          -- the listing/seller currency of this order
   commission_rate_bps INTEGER NOT NULL,
   commission_cents INTEGER NOT NULL,
   seller_net_cents INTEGER NOT NULL,
@@ -113,6 +142,7 @@ CREATE TABLE IF NOT EXISTS orders (
   courier TEXT DEFAULT '',
   tracking TEXT DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  dispatched_at TEXT,
   shipped_at TEXT,
   delivered_at TEXT
 );
@@ -122,7 +152,9 @@ CREATE TABLE IF NOT EXISTS order_items (
   listing_id INTEGER NOT NULL,
   title_snapshot TEXT NOT NULL,
   price_cents INTEGER NOT NULL,
-  qty INTEGER NOT NULL
+  qty INTEGER NOT NULL,
+  variation_id INTEGER,                          -- chosen listing_variations.id, NULL if none
+  variation_label TEXT DEFAULT ''                -- snapshot of the chosen variation's label
 );
 CREATE TABLE IF NOT EXISTS disputes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -152,28 +184,62 @@ CREATE TABLE IF NOT EXISTS admin_actions (
 );
 `;
 
-// Safe migration for databases created before the Payoneer payout option:
-// add any missing columns to the sellers table. No-op on fresh databases
-// (the columns are already in the schema above).
+// Safe migrations for databases created before later features: add any
+// missing columns. No-op on fresh databases (the columns are already in
+// the schema above).
+function addColumnIfMissing(table, column, ddl) {
+  const cols = db.all(`PRAGMA table_info(${table})`).map((c) => c.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+
 function migrate() {
-  const cols = db.all('PRAGMA table_info(sellers)').map((c) => c.name);
-  if (!cols.includes('payout_method')) {
-    db.exec("ALTER TABLE sellers ADD COLUMN payout_method TEXT NOT NULL DEFAULT 'bank'");
-  }
-  if (!cols.includes('payoneer_email')) {
-    db.exec("ALTER TABLE sellers ADD COLUMN payoneer_email TEXT DEFAULT ''");
-  }
+  // Payoneer payout option.
+  addColumnIfMissing('sellers', 'payout_method', "TEXT NOT NULL DEFAULT 'bank'");
+  addColumnIfMissing('sellers', 'payoneer_email', "TEXT DEFAULT ''");
+  // Location (country / region / city / postal code) + per-country currency.
+  for (const [table, col, ddl] of [
+    ['users', 'country', "TEXT DEFAULT ''"],
+    ['users', 'region', "TEXT DEFAULT ''"],
+    ['users', 'city', "TEXT DEFAULT ''"],
+    ['users', 'postal_code', "TEXT DEFAULT ''"],
+    ['users', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
+    ['sellers', 'region', "TEXT DEFAULT ''"],
+    ['sellers', 'city', "TEXT DEFAULT ''"],
+    ['sellers', 'postal_code', "TEXT DEFAULT ''"],
+    ['sellers', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
+    ['listings', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
+    ['orders', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
+  ]) addColumnIfMissing(table, col, ddl);
+  // Seller identity uploads + verification flag.
+  addColumnIfMissing('sellers', 'profile_photo_path', "TEXT DEFAULT ''");
+  addColumnIfMissing('sellers', 'id_doc_path', "TEXT DEFAULT ''");
+  addColumnIfMissing('sellers', 'verified', 'INTEGER NOT NULL DEFAULT 0');
+  // Order tracking: the dispatch stage between placed and shipped.
+  addColumnIfMissing('orders', 'dispatched_at', 'TEXT');
+  // Product variations: orders snapshot the chosen variation. (The
+  // listing_variations table itself is created by the schema above —
+  // CREATE TABLE IF NOT EXISTS — on every boot.)
+  addColumnIfMissing('order_items', 'variation_id', 'INTEGER');
+  addColumnIfMissing('order_items', 'variation_label', "TEXT DEFAULT ''");
+  // Registration CAPTCHA attempt limits: the captcha_attempts table is
+  // created by the schema above (CREATE TABLE IF NOT EXISTS) on every boot.
 }
 
 function hashPassword(password, salt) {
   return crypto.scryptSync(String(password), salt, 64).toString('hex');
 }
 
-function makeUser(name, email, password, role) {
+// loc (optional): { country, region, city, postalCode } captured at
+// sign-up; the account currency is derived from the country.
+function makeUser(name, email, password, role, loc) {
+  const l = loc || {};
   const salt = crypto.randomBytes(16).toString('hex');
   const info = db.run(
-    'INSERT INTO users (name, email, pass_hash, salt, role) VALUES (?, ?, ?, ?, ?)',
-    name, email.toLowerCase(), hashPassword(password, salt), salt, role
+    `INSERT INTO users (name, email, pass_hash, salt, role, country, region, city, postal_code, currency)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    name, email.toLowerCase(), hashPassword(password, salt), salt, role,
+    l.country || '', l.region || '', l.city || '', l.postalCode || '',
+    l.country ? currencyForCountry(l.country) : 'USD'
   );
   return info.lastInsertRowid;
 }
@@ -231,9 +297,11 @@ function seed() {
   // Admin shop: Shanzone Official.
   let shop = db.get('SELECT * FROM sellers WHERE is_admin_shop = 1');
   if (!shop) {
+    // The owner shop is exempt from the identity-upload requirement and
+    // is verified by definition; its seeded products are priced in USD.
     const info = db.run(
-      `INSERT INTO sellers (user_id, shop_name, owner_name, country, plan, founding, is_admin_shop, subscription_waived)
-       VALUES (?, 'Shanzone Official', 'Ali Shan', 'Pakistan', 'basic', 0, 1, 1)`,
+      `INSERT INTO sellers (user_id, shop_name, owner_name, country, currency, verified, plan, founding, is_admin_shop, subscription_waived)
+       VALUES (?, 'Shanzone Official', 'Ali Shan', 'Pakistan', 'USD', 1, 'basic', 0, 1, 1)`,
       admin.id
     );
     shop = db.get('SELECT * FROM sellers WHERE id = ?', info.lastInsertRowid);
@@ -243,8 +311,8 @@ function seed() {
   if (count.c === 0) {
     for (const p of SEED_PRODUCTS) {
       const info = db.run(
-        `INSERT INTO listings (seller_id, title, description, category, price_cents, shipping_cents, delivery_estimate, status, admin_note)
-         VALUES (?, ?, ?, ?, ?, 0, '7–15 days', 'live', ?)`,
+        `INSERT INTO listings (seller_id, title, description, category, price_cents, currency, shipping_cents, delivery_estimate, status, admin_note)
+         VALUES (?, ?, ?, ?, ?, 'USD', 0, '7–15 days', 'live', ?)`,
         shop.id, p.title, p.desc, p.category, p.price,
         'Dropshipping source (AliExpress): ' + p.url
       );

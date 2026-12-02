@@ -6,13 +6,16 @@
 const { db, logAction } = require('./db');
 const { commissionBps, isDigitalListing } = require('./util');
 
-// items: [{ listing, qty }] — listings grouped per seller; one order per seller.
+// items: [{ listing, qty, variation? }] — listings grouped per seller;
+// one order per seller. When an item carries a variation, the
+// variation's price is what the buyer pays and its label is snapshotted
+// onto the order item; otherwise the listing's base price applies.
 // buyer: { id, name, address, phone, country }
 function createOrders(buyer, items) {
   const bySeller = new Map();
-  for (const { listing, qty } of items) {
+  for (const { listing, qty, variation } of items) {
     if (!bySeller.has(listing.seller_id)) bySeller.set(listing.seller_id, []);
-    bySeller.get(listing.seller_id).push({ listing, qty });
+    bySeller.get(listing.seller_id).push({ listing, qty, variation: variation || null });
   }
   const orderIds = [];
   db.transaction(() => {
@@ -20,25 +23,33 @@ function createOrders(buyer, items) {
       const seller = db.get('SELECT * FROM sellers WHERE id = ?', sellerId);
       let subtotal = 0;
       let shipping = 0;
-      for (const { listing, qty } of group) {
-        subtotal += listing.price_cents * qty;
+      for (const { listing, qty, variation } of group) {
+        subtotal += (variation ? variation.price_cents : listing.price_cents) * qty;
         if (!isDigitalListing(listing)) shipping += listing.shipping_cents * qty;
       }
       const bps = commissionBps(seller);
       const commission = Math.round((subtotal * bps) / 10000);
       const total = subtotal + shipping;
       const net = total - commission;
+      // One order = one seller = one currency (the listing's currency,
+      // which is the seller's country currency). No conversion anywhere.
+      const currency = group[0].listing.currency || (seller && seller.currency) || 'USD';
       const info = db.run(
-        `INSERT INTO orders (buyer_id, seller_id, subtotal_cents, shipping_cents, total_cents,
+        `INSERT INTO orders (buyer_id, seller_id, subtotal_cents, shipping_cents, total_cents, currency,
            commission_rate_bps, commission_cents, seller_net_cents, buyer_name, address, phone, country)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        buyer.id, sellerId, subtotal, shipping, total, bps, commission, net,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        buyer.id, sellerId, subtotal, shipping, total, currency, bps, commission, net,
         buyer.name, buyer.address, buyer.phone, buyer.country
       );
       const orderId = info.lastInsertRowid;
-      for (const { listing, qty } of group) {
-        db.run('INSERT INTO order_items (order_id, listing_id, title_snapshot, price_cents, qty) VALUES (?, ?, ?, ?, ?)',
-          orderId, listing.id, listing.title, listing.price_cents, qty);
+      for (const { listing, qty, variation } of group) {
+        db.run(
+          `INSERT INTO order_items (order_id, listing_id, title_snapshot, price_cents, qty, variation_id, variation_label)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          orderId, listing.id, listing.title,
+          variation ? variation.price_cents : listing.price_cents, qty,
+          variation ? variation.id : null, variation ? variation.label : ''
+        );
       }
       orderIds.push(orderId);
     }
@@ -46,12 +57,34 @@ function createOrders(buyer, items) {
   return orderIds;
 }
 
+// Seller marks the order dispatched (packed and handed to the courier
+// network / on its way to the courier). Courier name + tracking number
+// may be entered here, or left for the shipped step — but they must be
+// on the order by the time it is marked shipped (see shipOrder).
+function dispatchOrder(orderId, sellerId, courier, tracking) {
+  const order = db.get('SELECT * FROM orders WHERE id = ? AND seller_id = ?', orderId, sellerId);
+  if (!order) throw new Error('Order not found for this seller.');
+  if (order.status !== 'placed') throw new Error('Only a placed order can be marked dispatched.');
+  db.run("UPDATE orders SET status = 'dispatched', dispatched_at = datetime('now'), courier = ?, tracking = ? WHERE id = ?",
+    String(courier || '').trim() || order.courier || '', String(tracking || '').trim() || order.tracking || '', orderId);
+  return db.get('SELECT * FROM orders WHERE id = ?', orderId);
+}
+
+// Seller marks the order shipped (with the courier, in transit to the
+// buyer). Requires a courier name and a tracking number — taken from
+// this call, or from the ones already saved at dispatch.
 function shipOrder(orderId, sellerId, courier, tracking) {
   const order = db.get('SELECT * FROM orders WHERE id = ? AND seller_id = ?', orderId, sellerId);
   if (!order) throw new Error('Order not found for this seller.');
-  if (order.status !== 'placed') throw new Error('Only a placed order can be marked shipped.');
+  if (order.status !== 'dispatched') throw new Error('Only a dispatched order can be marked shipped — mark it dispatched first.');
+  const finalCourier = String(courier || '').trim() || order.courier || '';
+  const finalTracking = String(tracking || '').trim() || order.tracking || '';
+  if (!finalCourier || !finalTracking) {
+    throw new Error('A courier name and a tracking number are required to mark the order shipped — enter them here, or at the dispatch step.');
+  }
   db.run("UPDATE orders SET status = 'shipped', courier = ?, tracking = ?, shipped_at = datetime('now') WHERE id = ?",
-    courier || '', tracking || '', orderId);
+    finalCourier, finalTracking, orderId);
+  return db.get('SELECT * FROM orders WHERE id = ?', orderId);
 }
 
 // Buyer confirms delivery → escrow released to the seller (minus commission).
@@ -60,6 +93,7 @@ function confirmDelivery(orderId, buyerId) {
   if (!order) throw new Error('Order not found.');
   if (order.escrow_status === 'frozen') throw new Error('This order has an open dispute — escrow is frozen until the admin resolves it.');
   if (order.escrow_status !== 'held') throw new Error('Escrow for this order is already settled.');
+  if (order.status !== 'shipped') throw new Error('Only a shipped order can be confirmed as delivered.');
   db.transaction(() => {
     db.run("UPDATE orders SET status = 'delivered', escrow_status = 'released', delivered_at = datetime('now') WHERE id = ?", orderId);
     db.run('UPDATE sellers SET balance_cents = balance_cents + ? WHERE id = ?', order.seller_net_cents, order.seller_id);
@@ -111,4 +145,4 @@ function orderItems(orderId) {
   return db.all('SELECT * FROM order_items WHERE order_id = ?', orderId);
 }
 
-module.exports = { createOrders, shipOrder, confirmDelivery, openDispute, resolveDispute, orderItems };
+module.exports = { createOrders, dispatchOrder, shipOrder, confirmDelivery, openDispute, resolveDispute, orderItems };
