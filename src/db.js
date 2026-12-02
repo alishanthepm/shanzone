@@ -257,37 +257,37 @@ function makeUser(name, email, password, role, loc, docs) {
 const SEED_PRODUCTS = [
   {
     title: 'Turbo Jet Fan Blower — 150,000 RPM Portable Electric Air Duster & Dust Cleaner',
-    price: 1234, category: 'Home Gadgets', image: 'seed/turbo-fan.jpg',
+    price: 1316, category: 'Home Gadgets', image: 'seed/turbo-fan.jpg',
     url: 'https://www.aliexpress.com/item/1005010513544564.html',
     desc: 'Powerful rechargeable turbo jet fan / air duster for cleaning keyboards, PCs, cars and home corners. Blows away dust without canned air. USB rechargeable. Ships from our dropshipping supplier — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Garlic Press Crusher — Detachable Manual Garlic Mincer & Squeezer',
-    price: 169, category: 'Kitchen', image: 'seed/garlic-press.jpg',
+    price: 435, category: 'Kitchen', image: 'seed/garlic-press.jpg',
     url: 'https://www.aliexpress.com/item/1005006967503338.html',
     desc: 'Hand garlic press that minces garlic in seconds. Detachable design makes it easy to wash — no lingering smell, no electricity needed. A small tool that saves real time in the kitchen. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Triangle Powder Puff — Soft Velvet Makeup Sponge for Foundation, Black',
-    price: 116, category: 'Beauty & Personal Care', image: 'seed/puff.webp',
+    price: 393, category: 'Beauty & Personal Care', image: 'seed/puff.webp',
     url: 'https://www.aliexpress.com/item/1005008660459061.html',
     desc: 'Soft velvet triangle powder puff for smooth, even foundation and powder application. The pointed edge reaches under the eyes and around the nose. Washable and reusable. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Foldable Magnetic Car Phone Holder — 360° Rotating Dashboard Mount',
-    price: 169, category: 'Car Accessories', image: 'seed/car-holder.jpg',
+    price: 435, category: 'Car Accessories', image: 'seed/car-holder.jpg',
     url: 'https://www.aliexpress.com/item/1005009960307408.html',
     desc: 'Strong magnetic car phone holder with a foldable arm and 360° rotation. Mounts on the dashboard so navigation stays in view, hands-free. Folds flat when not in use. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Nano Double-Sided Tape — Traceless Waterproof Reusable Adhesive Gel Tape',
-    price: 169, category: 'Home Gadgets', image: 'seed/nano-tape.jpg',
+    price: 435, category: 'Home Gadgets', image: 'seed/nano-tape.jpg',
     url: 'https://www.aliexpress.com/item/1005013255421513.html',
     desc: 'Reusable nano gel double-sided tape for hanging photos, fixing rugs, organising cables and more — without drilling holes. Waterproof, washable and removes without traces. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
   {
     title: 'Stainless Steel Peeler, Zester & Grater — 3-in-1 Fruit & Vegetable Tool',
-    price: 256, category: 'Kitchen', image: 'seed/peeler.jpg',
+    price: 505, category: 'Kitchen', image: 'seed/peeler.jpg',
     url: 'https://www.aliexpress.com/item/1005012814768705.html',
     desc: 'One stainless-steel tool that peels, zests and grates. Sharp, rust-resistant and easy to clean — a compact 3-in-1 helper for everyday cooking. Dropshipped — delivery in 7–15 days, tracking provided.',
   },
