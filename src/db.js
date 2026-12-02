@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS users (
   region TEXT DEFAULT '',
   city TEXT DEFAULT '',
   postal_code TEXT DEFAULT '',
+  address_doc_path TEXT DEFAULT '',              -- proof of address: bank statement or utility bill
+  id_doc_path TEXT DEFAULT '',                   -- identity document: passport or identity card
   currency TEXT NOT NULL DEFAULT 'USD',          -- derived from country
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -210,6 +212,9 @@ function migrate() {
     ['listings', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
     ['orders', 'currency', "TEXT NOT NULL DEFAULT 'USD'"],
   ]) addColumnIfMissing(table, col, ddl);
+  // Registration documents (proof of address + identity) on the user record.
+  addColumnIfMissing('users', 'address_doc_path', "TEXT DEFAULT ''");
+  addColumnIfMissing('users', 'id_doc_path', "TEXT DEFAULT ''");
   // Seller identity uploads + verification flag.
   addColumnIfMissing('sellers', 'profile_photo_path', "TEXT DEFAULT ''");
   addColumnIfMissing('sellers', 'id_doc_path', "TEXT DEFAULT ''");
@@ -231,15 +236,20 @@ function hashPassword(password, salt) {
 
 // loc (optional): { country, region, city, postalCode } captured at
 // sign-up; the account currency is derived from the country.
-function makeUser(name, email, password, role, loc) {
+// docs (optional): { addressDocPath, idDocPath } — the two documents
+// uploaded at registration (proof of address + identity document).
+function makeUser(name, email, password, role, loc, docs) {
   const l = loc || {};
+  const d = docs || {};
   const salt = crypto.randomBytes(16).toString('hex');
   const info = db.run(
-    `INSERT INTO users (name, email, pass_hash, salt, role, country, region, city, postal_code, currency)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (name, email, pass_hash, salt, role, country, region, city, postal_code, currency,
+       address_doc_path, id_doc_path)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     name, email.toLowerCase(), hashPassword(password, salt), salt, role,
     l.country || '', l.region || '', l.city || '', l.postalCode || '',
-    l.country ? currencyForCountry(l.country) : 'USD'
+    l.country ? currencyForCountry(l.country) : 'USD',
+    d.addressDocPath || '', d.idDocPath || ''
   );
   return info.lastInsertRowid;
 }
