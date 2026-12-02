@@ -2,7 +2,8 @@
 
 const express = require('express');
 const { db } = require('../db');
-const { esc, money, layout, CATEGORIES, DIGITAL_CATEGORY } = require('../util');
+const { esc, moneyCents, layout, CATEGORIES, DIGITAL_CATEGORY } = require('../util');
+const { listingVariations } = require('../variations');
 
 const router = express.Router();
 
@@ -14,11 +15,15 @@ function firstImage(listingId) {
 function productCard(l) {
   const img = firstImage(l.id);
   const shop = db.get('SELECT shop_name FROM sellers WHERE id = ?', l.seller_id);
+  const vars = listingVariations(l.id);
+  const priceHtml = vars.length
+    ? `From ${moneyCents(Math.min(...vars.map((x) => x.price_cents)), l.currency)} · ${vars.length} variations`
+    : moneyCents(l.price_cents, l.currency);
   return `<article class="card">
     <a href="/product/${l.id}">${img ? `<img src="${esc(img)}" alt="${esc(l.title)}">` : '<div class="noimg">No photo</div>'}</a>
     <h3><a href="/product/${l.id}">${esc(l.title)}</a></h3>
-    <p class="price">${money(l.price_cents)}</p>
-    <p class="ship">${l.category === DIGITAL_CATEGORY || l.is_digital ? 'Digital delivery — no courier' : (l.shipping_cents === 0 ? 'FREE shipping' : 'Shipping ' + money(l.shipping_cents))} · ${esc(l.delivery_estimate)}</p>
+    <p class="price">${priceHtml}</p>
+    <p class="ship">${l.category === DIGITAL_CATEGORY || l.is_digital ? 'Digital delivery — no courier' : (l.shipping_cents === 0 ? 'FREE shipping' : 'Shipping ' + moneyCents(l.shipping_cents, l.currency))} · ${esc(l.delivery_estimate)}</p>
     <p class="shop">Sold by <a href="/shop/${l.seller_id}">${esc(shop ? shop.shop_name : '')}</a></p>
   </article>`;
 }
@@ -76,17 +81,25 @@ router.get('/product/:id', (req, res) => {
     ? `<img class="gal" src="/files/${esc(m.path)}" alt="${esc(l.title)}">`
     : `<video class="gal" controls src="/files/${esc(m.path)}"></video>`).join('');
   const digital = l.is_digital || l.category === DIGITAL_CATEGORY;
+  const vars = listingVariations(l.id);
+  const startPrice = vars.length ? vars[0].price_cents : l.price_cents;
+  const variationPicker = vars.length ? `
+      <fieldset class="variations">
+        <legend>Choose a variation</legend>
+        ${vars.map((x, i) => `<label class="check"><input type="radio" name="variation_id" value="${x.id}" data-price="${x.price_cents}" ${i === 0 ? 'checked' : ''} onchange="document.getElementById('pprice').textContent=this.dataset.cur+' '+(Number(this.dataset.price)/100).toFixed(2)" data-cur="${esc(l.currency || 'USD')}"> ${esc(x.label)} — ${moneyCents(x.price_cents, l.currency)}${x.stock != null ? ` · ${x.stock} in stock` : ''}</label>`).join('')}
+      </fieldset>` : '';
   const body = `
   <article class="product">
     <div class="gallery">${gallery || '<div class="noimg">No photo</div>'}</div>
     <div class="pinfo">
       <h1>${esc(l.title)}</h1>
-      <p class="price big">${money(l.price_cents)}</p>
-      <p>${digital ? 'Digital delivery (file / email after payment) — no courier.' : (l.shipping_cents === 0 ? '<strong>FREE shipping</strong>' : 'Shipping: ' + money(l.shipping_cents))} · Delivery estimate: ${esc(l.delivery_estimate)}</p>
+      <p class="price big" id="pprice">${moneyCents(startPrice, l.currency)}</p>
+      <p>${digital ? 'Digital delivery (file / email after payment) — no courier.' : (l.shipping_cents === 0 ? '<strong>FREE shipping</strong>' : 'Shipping: ' + moneyCents(l.shipping_cents, l.currency))} · Delivery estimate: ${esc(l.delivery_estimate)}</p>
       <p>Sold by <a href="/shop/${shop.id}">${esc(shop.shop_name)}</a> (${esc(shop.country)})</p>
       <p class="escrow-note">Your payment is held in escrow by Shanzone and only released to the seller after you confirm delivery.</p>
       <form method="post" action="/cart/add">
         <input type="hidden" name="listing_id" value="${l.id}">
+        ${variationPicker}
         <label>Qty <input type="number" name="qty" value="1" min="1" max="99"></label>
         <button class="btn" type="submit">Add to cart</button>
       </form>
@@ -135,8 +148,12 @@ router.get('/policies', (req, res) => {
     <p>Deals started on Shanzone stay on Shanzone. Directing buyers off-platform, or putting outside contact details in listings or messages, is a violation.</p>
     <h2>Digital documents</h2>
     <p>Documents &amp; Digital Products are delivered by file or email after payment. Sellers may only list documents they wrote themselves or have the legal right to sell — no pirated books, copied notes or publisher test banks.</p>
+    <h2>Regions &amp; currencies</h2>
+    <p>Shanzone serves Pakistan, the UAE, Saudi Arabia, the United Kingdom, the United States, France, Russia, Turkey and Brazil. Everyone gives their country, region, city and postal code when they sign up. Prices are shown in the <strong>seller's own country currency</strong> — PKR for Pakistan, AED for the UAE, SAR for Saudi Arabia, GBP for the United Kingdom, USD for the United States, EUR for France, RUB for Russia, TRY for Turkey and BRL for Brazil. Each order is settled in the currency of its listing; Shanzone does not convert between currencies.</p>
+    <h2>Seller identity verification</h2>
+    <p>To open a shop, a seller uploads an original photo of themselves and an identity document (CNIC, passport or driving licence). The shop stays unverified until the admin has checked the documents, and payouts are made only to bank or Payoneer accounts in the seller's own name.</p>
     <h2>Plans &amp; commission</h2>
-    <p>Basic plan $1/month (first month free for the first 100 sellers); Pro $60 for 12 months. Commission is charged only when you sell: 10% for a seller's first 3 months, 15% standard, 12% on Pro, 0% for the owner's own shop.</p>
+    <p>Basic plan $1/month (first month free for the first 100 sellers); Pro $60 for 12 months, or Pro $32 for 6 months — the same Pro benefits and 12% commission either way. Commission is charged only when you sell: 10% for a seller's first 3 months, 15% standard, 12% on Pro, 0% for the owner's own shop.</p>
   </article>`;
   res.send(layout(req, 'Policies', body));
 });

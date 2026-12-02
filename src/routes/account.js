@@ -2,19 +2,54 @@
 
 const express = require('express');
 const { db, makeUser } = require('../db');
-const { esc, money, layout, flash } = require('../util');
+const { esc, moneyCents, layout, flash, locationFields, parseLocation, ORDER_STAGES, stageLabel } = require('../util');
 const { loginUser, logoutUser, verifyPassword, requireLogin } = require('../auth');
 const orders = require('../orders');
+const { issueChallenge, verifyChallenge, captchaBlock, recordFailure, clearFailures, MAX_ATTEMPTS } = require('../captcha');
 
 const router = express.Router();
 
+// Registration CAPTCHA image. Every request issues a FRESH challenge:
+// the expected answer is stored in the visitor's server-side session and
+// the SVG is served from this fixed URL — the answer is never in the URL
+// or in the registration page's HTML.
+router.get('/captcha.svg', (req, res) => {
+  // No new challenges while the connection is under the 26-hour
+  // restriction for too many failed attempts.
+  if (captchaBlock(req)) {
+    return res.status(403).type('text/plain').send('Registration is temporarily restricted from this connection.');
+  }
+  const svg = issueChallenge(req);
+  res.setHeader('Content-Type', 'image/svg+xml');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.send(svg);
+});
+
 router.get('/register', (req, res) => {
   if (req.user) return res.redirect('/');
+  // Restricted connection (too many failed CAPTCHA attempts): show when
+  // registration opens again instead of the form.
+  const blockedUntil = captchaBlock(req);
+  if (blockedUntil) {
+    const body = `<h1>Registration is restricted</h1>
+  <p>Too many wrong verification attempts were made from this connection, so creating a new account is restricted for 26 hours.</p>
+  <p>Registration will open again on <strong>${esc(new Date(blockedUntil).toUTCString())}</strong>.</p>
+  <p>Already have an account? <a href="/login">Login</a></p>`;
+    return res.send(layout(req, 'Registration restricted', body));
+  }
   const body = `<h1>Create your account</h1>
   <form method="post" action="/register" class="form">
     <label>Full name <input name="name" required></label>
     <label>Email <input name="email" type="email" required></label>
     <label>Password <input name="password" type="password" required minlength="6"></label>
+    <h2>Your location</h2>
+    <p class="note">Shanzone serves the countries in the list. Your account currency is set from your country (for example PKR for Pakistan, SAR for Saudi Arabia).</p>
+    ${locationFields(null)}
+    <h2>Verification</h2>
+    <p class="note">To stop automated sign-ups, solve the picture check before your account is created.</p>
+    <p><img class="captcha-img" id="captchaImg" src="/captcha.svg" alt="Picture showing the verification characters" width="230" height="74">
+    <button class="btn small" type="button" onclick="document.getElementById('captchaImg').src='/captcha.svg?r='+Date.now()">New code</button></p>
+    <label>Type the characters you see <input name="captcha" required autocomplete="off"></label>
     <button class="btn" type="submit">Register</button>
   </form>
   <p>Already have an account? <a href="/login">Login</a></p>`;
@@ -22,11 +57,35 @@ router.get('/register', (req, res) => {
 });
 
 router.post('/register', (req, res) => {
+  // Attempt limit first: a connection restricted for too many failed
+  // CAPTCHA attempts is refused before any verification or account work.
+  const blockedUntil = captchaBlock(req);
+  if (blockedUntil) {
+    flash(req, 'error', `Registration is restricted from this connection after too many wrong verification attempts. It opens again on ${new Date(blockedUntil).toUTCString()}.`);
+    return res.redirect('/register');
+  }
+  // The CAPTCHA is verified BEFORE anything else — a wrong, missing or
+  // expired code means no account is created. The attempt consumes the
+  // challenge (single use), and the re-rendered form serves a fresh one.
+  // Every failure is counted per connection (by IP); the 4th failure
+  // starts a 26-hour restriction.
+  if (!verifyChallenge(req, req.body.captcha)) {
+    const st = recordFailure(req);
+    if (st.blocked) {
+      flash(req, 'error', `Wrong code — too many failed attempts (${MAX_ATTEMPTS}). Registration from this connection is now restricted for 26 hours, until ${new Date(st.blockedUntil).toUTCString()}.`);
+    } else {
+      flash(req, 'error', `Wrong code — ${st.attemptsLeft} attempt${st.attemptsLeft === 1 ? '' : 's'} left before a 26-hour restriction. The characters were wrong or had expired — please look at the new picture and try again.`);
+    }
+    return res.redirect('/register');
+  }
   const { name, email, password } = req.body;
-  if (!name || !email || !password) { flash(req, 'error', 'All fields are required.'); return res.redirect('/register'); }
+  if (!name || !email || !password) { flash(req, 'error', 'Name, email and password are all required.'); return res.redirect('/register'); }
+  const loc = parseLocation(req);
+  if (!loc) return res.redirect('/register');
   const existing = db.get('SELECT id FROM users WHERE email = ?', String(email).toLowerCase());
   if (existing) { flash(req, 'error', 'That email is already registered — please login.'); return res.redirect('/login'); }
-  const id = makeUser(name, email, password, 'buyer');
+  const id = makeUser(name, email, password, 'buyer', loc);
+  clearFailures(req); // a successful registration resets the attempt counter
   loginUser(req, id);
   flash(req, 'ok', 'Welcome to Shanzone!');
   res.redirect('/');
@@ -63,13 +122,15 @@ router.post('/logout', (req, res) => {
 });
 
 function orderRow(o, viewer) {
+  const cur = o.currency || 'USD';
   const items = orders.orderItems(o.id)
-    .map((i) => `${esc(i.title_snapshot)} × ${i.qty} — ${money(i.price_cents * i.qty)}`)
+    .map((i) => `${esc(i.title_snapshot)}${i.variation_label ? ` (${esc(i.variation_label)})` : ''} × ${i.qty} — ${moneyCents(i.price_cents * i.qty, cur)}`)
     .join('<br>');
   const shop = db.get('SELECT shop_name FROM sellers WHERE id = ?', o.seller_id);
   const open = db.get("SELECT * FROM disputes WHERE order_id = ? AND status = 'open'", o.id);
   let actions = '';
   if (viewer === 'buyer') {
+    actions += `<p><a class="btn small" href="/account/orders/${o.id}/track">Track order</a></p>`;
     if (o.escrow_status === 'held' && o.status === 'shipped') {
       actions += `<form method="post" action="/account/orders/${o.id}/confirm" class="inline"><button class="btn small" type="submit">Confirm delivery — release payment</button></form>`;
     }
@@ -81,11 +142,11 @@ function orderRow(o, viewer) {
   }
   return `<div class="order">
     <p><strong>Order #${o.id}</strong> · ${esc(shop ? shop.shop_name : '')} · ${esc(o.created_at)}
-    <br>Status: <strong>${esc(o.status)}</strong> · Payment: <strong>${esc(o.escrow_status)}</strong> (escrow)
+    <br>Status: <strong>${esc(stageLabel(o.status))}</strong> · Payment: <strong>${esc(o.escrow_status)}</strong> (escrow)
     ${o.tracking ? `<br>Courier: ${esc(o.courier)} · Tracking: ${esc(o.tracking)}` : ''}
     <br>${items}
     ${viewer === 'seller' ? `<br>Deliver to: ${esc(o.buyer_name)}, ${esc(o.address)}, ${esc(o.country)} · Phone: ${esc(o.phone)}` : ''}
-    <br>Total paid: <strong>${money(o.total_cents)}</strong> (items ${money(o.subtotal_cents)} + shipping ${money(o.shipping_cents)})
+    <br>Total paid: <strong>${moneyCents(o.total_cents, cur)}</strong> (items ${moneyCents(o.subtotal_cents, cur)} + shipping ${moneyCents(o.shipping_cents, cur)})
     ${open ? `<br><span class="badge">Dispute open — payment frozen</span>` : ''}
     </p>${actions}</div>`;
 }
@@ -94,6 +155,45 @@ router.get('/account/orders', requireLogin, (req, res) => {
   const mine = db.all('SELECT * FROM orders WHERE buyer_id = ? ORDER BY id DESC', req.user.id);
   const body = `<h1>My orders</h1>${mine.map((o) => orderRow(o, 'buyer')).join('') || '<p>No orders yet.</p>'}`;
   res.send(layout(req, 'My Orders', body));
+});
+
+// Buyer-facing order tracking: a stage timeline (Placed → Dispatched →
+// Shipped → Delivered) with the time each stage was reached, the courier
+// and tracking number once the seller has them, and the confirm-delivery
+// button while the order is shipped. Buyers can only track their own
+// orders — the lookup is scoped to the signed-in buyer.
+router.get('/account/orders/:id/track', requireLogin, (req, res) => {
+  const o = db.get('SELECT * FROM orders WHERE id = ? AND buyer_id = ?', Number(req.params.id), req.user.id);
+  if (!o) return res.status(404).send('Order not found.');
+  const cur = o.currency || 'USD';
+  const shop = db.get('SELECT shop_name FROM sellers WHERE id = ?', o.seller_id);
+  const items = orders.orderItems(o.id)
+    .map((i) => `${esc(i.title_snapshot)}${i.variation_label ? ` (${esc(i.variation_label)})` : ''} × ${i.qty} — ${moneyCents(i.price_cents * i.qty, cur)}`)
+    .join('<br>');
+  const open = db.get("SELECT * FROM disputes WHERE order_id = ? AND status = 'open'", o.id);
+  const steps = ORDER_STAGES.map((s) => {
+    const at = o[s.at];
+    const done = Boolean(at);
+    const current = o.status === s.key && o.status !== 'delivered';
+    return `<li class="${done ? 'done' : 'todo'}${current ? ' current' : ''}">
+      <span class="tlabel">${done ? '✓ ' : ''}${esc(s.label)}</span>
+      <span class="ttime">${done ? esc(at) + ' (UTC)' : 'Pending'}</span></li>`;
+  }).join('');
+  const body = `<h1>Track order #${o.id}</h1>
+  <div class="order">
+    <p><strong>${esc(shop ? shop.shop_name : '')}</strong> · Ordered ${esc(o.created_at)} (UTC)
+    <br>${items}
+    <br>Total paid: <strong>${moneyCents(o.total_cents, cur)}</strong> · Payment: <strong>${esc(o.escrow_status)}</strong> (escrow)
+    ${o.courier || o.tracking ? `<br>Courier: <strong>${esc(o.courier || '—')}</strong> · Tracking number: <strong>${esc(o.tracking || '—')}</strong>` : '<br>Courier and tracking number will appear here once the seller dispatches your order.'}
+    ${o.status === 'cancelled' ? '<br><span class="badge">This order was cancelled and the payment refunded.</span>' : ''}
+    ${open ? '<br><span class="badge">Dispute open — payment frozen until the owner resolves it.</span>' : ''}
+    </p>
+    <ol class="tracking">${steps}</ol>
+    ${o.escrow_status === 'held' && o.status === 'shipped'
+      ? `<form method="post" action="/account/orders/${o.id}/confirm" class="inline"><button class="btn" type="submit">Confirm delivery — release payment</button></form>` : ''}
+    <p><a href="/account/orders">← Back to my orders</a></p>
+  </div>`;
+  res.send(layout(req, `Track order #${o.id}`, body));
 });
 
 router.post('/account/orders/:id/confirm', requireLogin, (req, res) => {
