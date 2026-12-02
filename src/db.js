@@ -1,0 +1,262 @@
+'use strict';
+
+// Database layer. Uses Node's built-in node:sqlite (DatabaseSync) behind a
+// tiny better-sqlite3-style wrapper, because the better-sqlite3 native
+// module would not build in this environment. Swapping back is trivial:
+// only this file touches the driver.
+
+const path = require('path');
+const fs = require('fs');
+const { DatabaseSync } = require('node:sqlite');
+const crypto = require('crypto');
+
+const DATA_DIR = process.env.SHANZONE_DATA_DIR || path.join(__dirname, '..', 'data');
+fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
+fs.mkdirSync(path.join(DATA_DIR, 'seed'), { recursive: true });
+
+const DB_PATH = process.env.SHANZONE_DB_PATH || path.join(DATA_DIR, 'shanzone.sqlite');
+const raw = new DatabaseSync(DB_PATH);
+
+const db = {
+  path: DB_PATH,
+  dataDir: DATA_DIR,
+  exec(sql) { raw.exec(sql); },
+  run(sql, ...params) {
+    const info = raw.prepare(sql).run(...params);
+    return { changes: Number(info.changes), lastInsertRowid: Number(info.lastInsertRowid) };
+  },
+  get(sql, ...params) { return raw.prepare(sql).get(...params); },
+  all(sql, ...params) { return raw.prepare(sql).all(...params); },
+  transaction(fn) {
+    raw.exec('BEGIN');
+    try { const r = fn(); raw.exec('COMMIT'); return r; }
+    catch (e) { raw.exec('ROLLBACK'); throw e; }
+  },
+};
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  pass_hash TEXT NOT NULL,
+  salt TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'buyer',           -- buyer | seller | admin
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER REFERENCES users(id),
+  data TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sellers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+  shop_name TEXT NOT NULL,
+  owner_name TEXT NOT NULL,
+  country TEXT NOT NULL,
+  bank_name TEXT DEFAULT '',
+  bank_account_name TEXT DEFAULT '',
+  bank_account_number TEXT DEFAULT '',
+  iban TEXT DEFAULT '',
+  payout_method TEXT NOT NULL DEFAULT 'bank',   -- bank | payoneer
+  payoneer_email TEXT DEFAULT '',
+  plan TEXT NOT NULL DEFAULT 'basic',            -- basic | pro
+  founding INTEGER NOT NULL DEFAULT 0,
+  is_admin_shop INTEGER NOT NULL DEFAULT 0,
+  subscription_waived INTEGER NOT NULL DEFAULT 0,
+  balance_cents INTEGER NOT NULL DEFAULT 0,
+  strikes INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',         -- active | restricted | terminated
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS listings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seller_id INTEGER NOT NULL REFERENCES sellers(id),
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL,
+  price_cents INTEGER NOT NULL,
+  shipping_cents INTEGER NOT NULL DEFAULT 0,
+  delivery_estimate TEXT NOT NULL DEFAULT '7–15 days',
+  is_digital INTEGER NOT NULL DEFAULT 0,
+  is_branded INTEGER NOT NULL DEFAULT 0,
+  brand_doc_path TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',        -- pending | live | rejected
+  admin_note TEXT DEFAULT '',                    -- admin-only (e.g. supplier source URL)
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS listing_media (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  listing_id INTEGER NOT NULL REFERENCES listings(id),
+  kind TEXT NOT NULL,                            -- image | video
+  path TEXT NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  buyer_id INTEGER NOT NULL REFERENCES users(id),
+  seller_id INTEGER NOT NULL REFERENCES sellers(id),
+  status TEXT NOT NULL DEFAULT 'placed',         -- placed | shipped | delivered | cancelled
+  escrow_status TEXT NOT NULL DEFAULT 'held',    -- held | frozen | released | refunded
+  subtotal_cents INTEGER NOT NULL,
+  shipping_cents INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL,
+  commission_rate_bps INTEGER NOT NULL,
+  commission_cents INTEGER NOT NULL,
+  seller_net_cents INTEGER NOT NULL,
+  buyer_name TEXT NOT NULL,
+  address TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  country TEXT NOT NULL,
+  courier TEXT DEFAULT '',
+  tracking TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  shipped_at TEXT,
+  delivered_at TEXT
+);
+CREATE TABLE IF NOT EXISTS order_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  listing_id INTEGER NOT NULL,
+  title_snapshot TEXT NOT NULL,
+  price_cents INTEGER NOT NULL,
+  qty INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS disputes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  opened_by INTEGER NOT NULL REFERENCES users(id),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',           -- open | resolved_refund | resolved_release
+  resolution_note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  seller_id INTEGER REFERENCES sellers(id),
+  order_id INTEGER REFERENCES orders(id),
+  type TEXT NOT NULL,                            -- escrow_release | refund | adjustment
+  amount_cents INTEGER NOT NULL,
+  note TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS admin_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  admin_id INTEGER NOT NULL,
+  action TEXT NOT NULL,
+  details TEXT DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`;
+
+// Safe migration for databases created before the Payoneer payout option:
+// add any missing columns to the sellers table. No-op on fresh databases
+// (the columns are already in the schema above).
+function migrate() {
+  const cols = db.all('PRAGMA table_info(sellers)').map((c) => c.name);
+  if (!cols.includes('payout_method')) {
+    db.exec("ALTER TABLE sellers ADD COLUMN payout_method TEXT NOT NULL DEFAULT 'bank'");
+  }
+  if (!cols.includes('payoneer_email')) {
+    db.exec("ALTER TABLE sellers ADD COLUMN payoneer_email TEXT DEFAULT ''");
+  }
+}
+
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), salt, 64).toString('hex');
+}
+
+function makeUser(name, email, password, role) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const info = db.run(
+    'INSERT INTO users (name, email, pass_hash, salt, role) VALUES (?, ?, ?, ?, ?)',
+    name, email.toLowerCase(), hashPassword(password, salt), salt, role
+  );
+  return info.lastInsertRowid;
+}
+
+const SEED_PRODUCTS = [
+  {
+    title: 'Turbo Jet Fan Blower — 150,000 RPM Portable Electric Air Duster & Dust Cleaner',
+    price: 1234, category: 'Home Gadgets', image: 'seed/turbo-fan.jpg',
+    url: 'https://www.aliexpress.com/item/1005010513544564.html',
+    desc: 'Powerful rechargeable turbo jet fan / air duster for cleaning keyboards, PCs, cars and home corners. Blows away dust without canned air. USB rechargeable. Ships from our dropshipping supplier — delivery in 7–15 days, tracking provided.',
+  },
+  {
+    title: 'Garlic Press Crusher — Detachable Manual Garlic Mincer & Squeezer',
+    price: 169, category: 'Kitchen', image: 'seed/garlic-press.jpg',
+    url: 'https://www.aliexpress.com/item/1005006967503338.html',
+    desc: 'Hand garlic press that minces garlic in seconds. Detachable design makes it easy to wash — no lingering smell, no electricity needed. A small tool that saves real time in the kitchen. Dropshipped — delivery in 7–15 days, tracking provided.',
+  },
+  {
+    title: 'Triangle Powder Puff — Soft Velvet Makeup Sponge for Foundation, Black',
+    price: 116, category: 'Beauty & Personal Care', image: 'seed/puff.webp',
+    url: 'https://www.aliexpress.com/item/1005008660459061.html',
+    desc: 'Soft velvet triangle powder puff for smooth, even foundation and powder application. The pointed edge reaches under the eyes and around the nose. Washable and reusable. Dropshipped — delivery in 7–15 days, tracking provided.',
+  },
+  {
+    title: 'Foldable Magnetic Car Phone Holder — 360° Rotating Dashboard Mount',
+    price: 169, category: 'Car Accessories', image: 'seed/car-holder.jpg',
+    url: 'https://www.aliexpress.com/item/1005009960307408.html',
+    desc: 'Strong magnetic car phone holder with a foldable arm and 360° rotation. Mounts on the dashboard so navigation stays in view, hands-free. Folds flat when not in use. Dropshipped — delivery in 7–15 days, tracking provided.',
+  },
+  {
+    title: 'Nano Double-Sided Tape — Traceless Waterproof Reusable Adhesive Gel Tape',
+    price: 169, category: 'Home Gadgets', image: 'seed/nano-tape.jpg',
+    url: 'https://www.aliexpress.com/item/1005013255421513.html',
+    desc: 'Reusable nano gel double-sided tape for hanging photos, fixing rugs, organising cables and more — without drilling holes. Waterproof, washable and removes without traces. Dropshipped — delivery in 7–15 days, tracking provided.',
+  },
+  {
+    title: 'Stainless Steel Peeler, Zester & Grater — 3-in-1 Fruit & Vegetable Tool',
+    price: 256, category: 'Kitchen', image: 'seed/peeler.jpg',
+    url: 'https://www.aliexpress.com/item/1005012814768705.html',
+    desc: 'One stainless-steel tool that peels, zests and grates. Sharp, rust-resistant and easy to clean — a compact 3-in-1 helper for everyday cooking. Dropshipped — delivery in 7–15 days, tracking provided.',
+  },
+];
+
+function seed() {
+  db.exec(SCHEMA);
+  migrate();
+  // Admin account from env (first run only).
+  const adminEmail = (process.env.ADMIN_EMAIL || 'admin@shanzone.local').toLowerCase();
+  const adminPassword = process.env.ADMIN_PASSWORD || 'admin-change-me';
+  let admin = db.get('SELECT * FROM users WHERE email = ?', adminEmail);
+  if (!admin) {
+    const id = makeUser('Ali Shan (Admin)', adminEmail, adminPassword, 'admin');
+    admin = db.get('SELECT * FROM users WHERE id = ?', id);
+  }
+  // Admin shop: Shanzone Official.
+  let shop = db.get('SELECT * FROM sellers WHERE is_admin_shop = 1');
+  if (!shop) {
+    const info = db.run(
+      `INSERT INTO sellers (user_id, shop_name, owner_name, country, plan, founding, is_admin_shop, subscription_waived)
+       VALUES (?, 'Shanzone Official', 'Ali Shan', 'Pakistan', 'basic', 0, 1, 1)`,
+      admin.id
+    );
+    shop = db.get('SELECT * FROM sellers WHERE id = ?', info.lastInsertRowid);
+  }
+  // Seed products (first run only).
+  const count = db.get('SELECT COUNT(*) AS c FROM listings WHERE seller_id = ?', shop.id);
+  if (count.c === 0) {
+    for (const p of SEED_PRODUCTS) {
+      const info = db.run(
+        `INSERT INTO listings (seller_id, title, description, category, price_cents, shipping_cents, delivery_estimate, status, admin_note)
+         VALUES (?, ?, ?, ?, ?, 0, '7–15 days', 'live', ?)`,
+        shop.id, p.title, p.desc, p.category, p.price,
+        'Dropshipping source (AliExpress): ' + p.url
+      );
+      db.run('INSERT INTO listing_media (listing_id, kind, path, sort) VALUES (?, ?, ?, 0)',
+        info.lastInsertRowid, 'image', p.image);
+    }
+  }
+  return { admin, shop };
+}
+
+function logAction(adminId, action, details) {
+  db.run('INSERT INTO admin_actions (admin_id, action, details) VALUES (?, ?, ?)', adminId, action, details || '');
+}
+
+module.exports = { db, seed, hashPassword, makeUser, logAction, DATA_DIR, DB_PATH };
