@@ -1,0 +1,18 @@
+# Shanzone — Render Blueprint
+# One free-tier web service for the public marketplace (Phase 1).
+# ADMIN_EMAIL / ADMIN_PASSWORD are sync:false — set them manually in the
+# Render dashboard before the first deploy. PORT is injected by Render.
+services:
+  - type: web
+    name: shanzone
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false

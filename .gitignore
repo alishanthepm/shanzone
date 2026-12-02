@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.sqlite
+*.sqlite-journal
+data/uploads/*
+!data/uploads/.gitkeep

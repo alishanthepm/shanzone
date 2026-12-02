@@ -1,0 +1,19 @@
+{
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^2.5.0"
+  },
+  "description": "Shanzone marketplace — public phase 1 (storefront, cart/checkout with escrow, sellers, admin)",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "main": "src/server.js",
+  "name": "shanzone-public",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "test:money": "node scripts/money-test.js"
+  },
+  "type": "commonjs",
+  "version": "0.1.0"
+}
