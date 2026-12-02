@@ -2,8 +2,8 @@
 
 // Money test — run with: npm run test:money
 // Uses a throwaway database. Creates a NEW seller, a $40 product, and a
-// $10-shipping order, then walks it through ship → buyer confirms delivery
-// and asserts the escrow maths:
+// $10-shipping order, then walks it through dispatch → ship → buyer
+// confirms delivery and asserts the escrow maths:
 //   commission = 10% of product price (new seller) = $4.00
 //   seller balance after release = 40 − 4 + 10 shipping = $46.00
 // Fails loudly (exit 1) if any number is wrong.
@@ -57,10 +57,16 @@ assert(order.escrow_status === 'held', 'payment is held in escrow after checkout
 assert(db.get('SELECT balance_cents FROM sellers WHERE id = ?', seller.id).balance_cents === 0,
   'seller balance is still $0.00 while escrow is held');
 
-// Seller ships, buyer confirms delivery → escrow released.
-orders.shipOrder(orderId, seller.id, 'TestCourier', 'TRK-123');
+// Seller dispatches (courier + tracking entered at dispatch), then marks
+// shipped with no new values — shipOrder must reuse the dispatch ones.
+// Buyer confirms delivery → escrow released.
+orders.dispatchOrder(orderId, seller.id, 'TestCourier', 'TRK-123');
 order = db.get('SELECT * FROM orders WHERE id = ?', orderId);
-assert(order.status === 'shipped', 'order marked shipped');
+assert(order.status === 'dispatched' && order.dispatched_at, 'order marked dispatched with a timestamp');
+orders.shipOrder(orderId, seller.id, '', '');
+order = db.get('SELECT * FROM orders WHERE id = ?', orderId);
+assert(order.status === 'shipped' && order.shipped_at, 'order marked shipped with a timestamp');
+assert(order.courier === 'TestCourier' && order.tracking === 'TRK-123', 'courier + tracking from dispatch carried into shipping');
 orders.confirmDelivery(orderId, buyerId);
 order = db.get('SELECT * FROM orders WHERE id = ?', orderId);
 const balance = db.get('SELECT balance_cents FROM sellers WHERE id = ?', seller.id).balance_cents;
