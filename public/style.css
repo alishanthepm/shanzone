@@ -57,6 +57,30 @@ a { color: #191970; }
 .footer { border-top: 1px solid #e3e3ea; background: #fff; padding: 16px; font-size: 13px; color: #555; }
 .policies { background: #fff; border: 1px solid #e3e3ea; border-radius: 12px; padding: 24px; }
 .policies h2 { color: #191970; margin-top: 24px; }
+.browse { display: grid; grid-template-columns: 230px 1fr; gap: 20px; align-items: start; }
+.fside .filters { background: #fff; border: 1px solid #e3e3ea; border-radius: 12px; padding: 14px; }
+.filters fieldset { border: none; border-top: 1px solid #e3e3ea; margin: 0 0 12px; padding: 10px 0 0; }
+.filters legend { font-weight: 700; font-size: 14px; padding: 0; margin-bottom: 6px; }
+.filters label.check { display: block; font-size: 14px; font-weight: 400; margin-bottom: 6px; }
+.filters .fcount { margin: 0 0 10px; font-size: 14px; }
+.filters .fcats { list-style: none; margin: 0; padding: 0; }
+.filters .fcats li { margin-bottom: 4px; font-size: 14px; }
+.filters .fcats a.active { font-weight: 800; }
+.filters .fcount-n { color: #555; font-size: 12px; }
+.filters .frange { display: flex; align-items: center; gap: 6px; }
+.filters .frange input { width: 78px; padding: 7px; border: 1px solid #c9c9d4; border-radius: 6px; }
+.filters .clearfilters { margin-bottom: 0; font-size: 14px; }
+.sortbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; font-size: 14px; }
+.sortbar select { padding: 7px; border: 1px solid #c9c9d4; border-radius: 6px; margin-left: 4px; }
+.sortbar .rcount { font-weight: 700; }
+.ftog { display: none; }
+.fbtn { display: none; }
+@media (max-width: 720px) {
+  .browse { grid-template-columns: 1fr; }
+  .fbtn { display: block; background: #fff; border: 1px solid #c9c9d4; border-radius: 8px; padding: 9px 12px; font-weight: 700; cursor: pointer; margin-bottom: 10px; }
+  .fside .filters { display: none; }
+  .ftog:checked ~ .filters { display: block; }
+}
 fieldset.variations { border: 1px solid #e3e3ea; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
 fieldset.variations legend { font-weight: 600; font-size: 14px; padding: 0 6px; }
 .varrow { display: flex; gap: 8px; margin-bottom: 8px; }
