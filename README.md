@@ -69,6 +69,10 @@ On first start the app seeds itself automatically:
   and the "Everything sells on Shanzone" banner; product pages with media
   gallery; per-shop pages; a Policies page (originals only, branded
   authorisation, 3-strike ladder, escrow protection, 30-day returns).
+  Every product-listing view (home, search, category, shop) carries an
+  eBay-style filter sidebar — free shipping, price range, selling method,
+  seller country, categories with counts — plus a sort control (see the
+  "Storefront filters" section below).
 - **Categories** — general categories plus *Beverages & Water*,
   *Wood & Bamboo Products*, *Rural & Fuel Essentials* and
   *Documents & Digital Products* (digital goods: file/email delivery after
@@ -213,6 +217,45 @@ databases by the usual `migrate()` step).
   seller dashboard's order rows, and in the admin console's orders
   view; the admin listing-approval view lists a pending listing's
   variations and their prices.
+
+## Storefront filters
+
+Every product-listing view — the homepage, search results, category pages
+and shop pages — shows an **eBay-style filter sidebar** next to the
+results, with a sort control above them. Filtering is done server-side in
+the storefront route from **GET query parameters**, so every filtered
+view has a shareable link and the current search term (`q`) stays applied
+alongside the filters:
+
+- **Categories** — the sidebar lists the categories that have live
+  products in the current view, each with its product count; the links
+  use the same `/category/<name>` URLs as the top navigation (which is
+  unchanged) and carry the other active filters with them.
+- **Free shipping** (`free_shipping=1`) — only listings whose shipping
+  charge is zero.
+- **Price range** (`min` / `max`, in major units, e.g. `min=1.00&max=1.70`)
+  — matched against each listing's **effective price**: the cheapest
+  variation's price when the listing has variations, otherwise its base
+  price. Prices exist in several currencies and are **never converted**:
+  the entered numbers are compared against each listing's stored price in
+  its own currency, exactly as entered.
+- **Selling method** (`method=dropshipping` and/or `method=stock`) — a
+  listing counts as *Dropshipping* when it carries a recorded
+  dropshipping supplier source (the admin-only supplier note, e.g.
+  "Dropshipping source (AliExpress): …"); a listing with no method
+  recorded counts as *In stock*.
+- **Seller country** (`country=<name>`, repeatable) — only the countries
+  that actually have live listings in the current view are offered, each
+  with its product count.
+- **Sort** (`sort=`) — *Newest first* (the default), *Price: low to
+  high* or *Price: high to low*. Price sorts order by the stored price
+  number (the same effective price as the range filter); mixed currencies
+  are not converted.
+
+The sidebar shows how many products match, and its **Clear all filters**
+link returns to the unfiltered view (keeping the category, shop or search
+term). On narrow screens the sidebar collapses behind a **Filters**
+toggle above the results.
 
 ## Registration documents
 
