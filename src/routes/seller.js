@@ -13,28 +13,26 @@ const { orderRow } = require('./account');
 
 const router = express.Router();
 
-const uploadDir = path.join(DATA_DIR, 'uploads');
+const { persistUploads, removeStoredUpload } = require('../files');
+
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: uploadDir,
-    filename: (req, file, cb) => cb(null, Date.now() + '-' + Math.random().toString(36).slice(2, 8) + path.extname(file.originalname).toLowerCase()),
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 60 * 1024 * 1024 },
 });
-const mediaUpload = upload.fields([
+const mediaUpload = [upload.fields([
   { name: 'images', maxCount: 8 },
   { name: 'videos', maxCount: 2 },
   { name: 'brand_doc', maxCount: 1 },
-]);
+]), persistUploads];
 // Identity uploads for the shop-opening form: the seller's own profile
 // picture (image) and an identity document (image or PDF).
-const identityUpload = upload.fields([
+const identityUpload = [upload.fields([
   { name: 'profile_photo', maxCount: 1 },
   { name: 'id_doc', maxCount: 1 },
-]);
+]), persistUploads];
 
 function removeUpload(file) {
-  if (file) { try { fs.unlinkSync(file.path); } catch {} }
+  removeStoredUpload(file);
 }
 
 function mySeller(req) {

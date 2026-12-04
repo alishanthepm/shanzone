@@ -15,21 +15,19 @@ const router = express.Router();
 // Registration document uploads: proof of address (bank statement or
 // utility bill) and an identity document (passport or identity card).
 // Same storage pattern as the seller shop-opening uploads.
-const uploadDir = path.join(DATA_DIR, 'uploads');
+const { persistUploads, removeStoredUpload } = require('../files');
+
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: uploadDir,
-    filename: (req, file, cb) => cb(null, Date.now() + '-' + Math.random().toString(36).slice(2, 8) + path.extname(file.originalname).toLowerCase()),
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 60 * 1024 * 1024 },
 });
-const registrationUpload = upload.fields([
+const registrationUpload = [upload.fields([
   { name: 'address_doc', maxCount: 1 },
   { name: 'id_doc', maxCount: 1 },
-]);
+]), persistUploads];
 
 function removeUpload(file) {
-  if (file) { try { fs.unlinkSync(file.path); } catch {} }
+  removeStoredUpload(file);
 }
 
 // Registration CAPTCHA image. Every request issues a FRESH challenge:
