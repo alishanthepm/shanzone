@@ -18,6 +18,7 @@ if (fs.existsSync(envPath)) {
 
 const express = require('express');
 const { seed, DATA_DIR } = require('./db');
+const { serveUploads } = require('./files');
 const { sessionMiddleware } = require('./auth');
 
 seed();
@@ -25,7 +26,8 @@ seed();
 const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
-app.use('/files', express.static(DATA_DIR)); // /files/uploads/…, /files/seed/…
+app.use('/files', serveUploads); // durable uploads from the database first…
+app.use('/files', express.static(DATA_DIR)); // …then disk: /files/seed/…, cached uploads
 app.use(sessionMiddleware);
 
 app.use(require('./routes/storefront'));

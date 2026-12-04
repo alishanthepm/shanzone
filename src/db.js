@@ -1,13 +1,18 @@
 'use strict';
 
-// Database layer. Uses Node's built-in node:sqlite (DatabaseSync) behind a
-// tiny better-sqlite3-style wrapper, because the better-sqlite3 native
-// module would not build in this environment. Swapping back is trivial:
-// only this file touches the driver.
+// Database layer. Two drivers behind one tiny wrapper:
+//  - Production (TURSO_DATABASE_URL set): the `libsql` sync client talks to
+//    a remote Turso (SQLite) database, so data SURVIVES host restarts —
+//    Render's free tier wipes the local filesystem on every restart, which
+//    used to reset the whole marketplace back to the seed products.
+//  - Local development (no env var): Node's built-in node:sqlite
+//    (DatabaseSync) on a local file, exactly as before.
+// Only this file touches the driver. Uploaded files are stored as blobs in
+// the media_files table (see files.js) for the same reason: uploads must
+// not live only on the ephemeral disk.
 
 const path = require('path');
 const fs = require('fs');
-const { DatabaseSync } = require('node:sqlite');
 const crypto = require('crypto');
 const { currencyForCountry } = require('./util');
 
@@ -16,7 +21,15 @@ fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'seed'), { recursive: true });
 
 const DB_PATH = process.env.SHANZONE_DB_PATH || path.join(DATA_DIR, 'shanzone.sqlite');
-const raw = new DatabaseSync(DB_PATH);
+const TURSO_URL = process.env.TURSO_DATABASE_URL || '';
+let raw;
+if (TURSO_URL) {
+  const LibsqlDatabase = require('libsql');
+  raw = new LibsqlDatabase(TURSO_URL, { authToken: process.env.TURSO_AUTH_TOKEN || '' });
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  raw = new DatabaseSync(DB_PATH);
+}
 
 const db = {
   path: DB_PATH,
@@ -184,6 +197,12 @@ CREATE TABLE IF NOT EXISTS admin_actions (
   details TEXT DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS media_files (
+  path TEXT PRIMARY KEY,                 -- e.g. 'uploads/1733…-ab12cd.jpg'
+  mime TEXT NOT NULL DEFAULT 'application/octet-stream',
+  data BLOB NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `;
 
 // Safe migrations for databases created before later features: add any
@@ -345,4 +364,18 @@ function logAction(adminId, action, details) {
   db.run('INSERT INTO admin_actions (admin_id, action, details) VALUES (?, ?, ?)', adminId, action, details || '');
 }
 
-module.exports = { db, seed, hashPassword, makeUser, logAction, DATA_DIR, DB_PATH };
+// Durable uploaded-file storage: bytes live in the database (media_files),
+// not only on the host's ephemeral disk. `filePath` is the path the rest of
+// the app already stores, e.g. 'uploads/1733…-ab12cd.jpg'.
+function saveMediaFile(filePath, mime, buffer) {
+  db.run('INSERT OR REPLACE INTO media_files (path, mime, data) VALUES (?, ?, ?)',
+    filePath, mime || 'application/octet-stream', buffer);
+}
+function getMediaFile(filePath) {
+  return db.get('SELECT mime, data FROM media_files WHERE path = ?', filePath);
+}
+function deleteMediaFile(filePath) {
+  db.run('DELETE FROM media_files WHERE path = ?', filePath);
+}
+
+module.exports = { db, seed, hashPassword, makeUser, logAction, DATA_DIR, DB_PATH, saveMediaFile, getMediaFile, deleteMediaFile };
