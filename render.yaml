@@ -16,3 +16,9 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
+      # Durable database (Turso/libSQL): without these, the app falls back
+      # to a local SQLite file that Render's free tier wipes on restart.
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

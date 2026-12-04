@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "express": "^4.19.2",
+    "libsql": "^0.5.29",
     "multer": "^2.5.0"
   },
   "description": "Shanzone marketplace — public phase 1 (storefront, cart/checkout with escrow, sellers, admin)",
